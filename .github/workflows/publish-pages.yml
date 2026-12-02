@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - turtle/tracker.lua
+      - turtle/relay.lua
       - .github/workflows/publish-pages.yml
 permissions:
   contents: read
@@ -20,6 +21,7 @@ jobs:
         run: |
           mkdir -p site/turtle
           cp turtle/tracker.lua site/turtle/tracker.lua
+          cp turtle/relay.lua site/turtle/relay.lua
           printf '%s\n' '2026Minecraft runtime downloads. Source and setup: https://github.com/Praxsta/2026Minecraft' > site/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

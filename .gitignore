@@ -5,5 +5,8 @@ node_modules/
 *.log
 turtle-dashboard.json
 turtle-dashboard.json.tmp
+relay-config.json
+relay-ack.json
+relay-ack.json.tmp
 config.local.*
 world/

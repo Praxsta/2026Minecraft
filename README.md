@@ -41,6 +41,36 @@ not as an operator. No operator application is included yet.
 
 ## Distribution and privacy
 
+### Optional authenticated HTTPS ping client
+
+The [turtle/relay.lua](turtle/relay.lua) client talks to a separately hosted Azure
+relay. It is not a replacement for the relay backend or a public shared service.
+It supports ONLY receiving a text ping and replying pong; no movement or execution.
+
+```text
+wget https://praxsta.github.io/2026Minecraft/turtle/relay.lua relay.lua
+relay
+```
+
+Before running, transfer the private `relay-config.json` provided by your relay
+administrator into the computer root. Its required fields are `endpoint` (the
+exact Azure HTTPS origin with no trailing slash), `token` (a DEVICE credential,
+not the dashboard credential), and `device_id`. Never commit this file or share
+its contents. The endpoint must be separately allowed by the server moderator;
+do not remove private-address or block-all HTTP rules.
+
+Stop other standalone tracker/controller programs first. For automatic restart
+on a fresh test turtle, create `startup.lua` containing `shell.run("relay.lua")`.
+Do not overwrite existing startup programs. Ctrl+T stops the client.
+
+The client polls every ten seconds plus GPS time and backs off up to two minutes
+on errors. Messages expire server-side after two minutes. An acknowledgement is
+saved in local `relay-ack.json` so a reboot does not lose its ID. Neither config
+nor acknowledgement belongs in Git. `relay --once` performs one exchange for
+diagnosis; a newly received ping's saved pong is sent on the next exchange.
+Keep the turtle and GPS chunks loaded. The dashboard/PC can be disconnected, but
+the relay must be reachable for communication.
+
 The Pages workflow publishes only explicitly selected runtime files, preserving
 the `turtle/` and `operator/` layout. New programs must be reviewed and explicitly
 added to the publishing workflow.
