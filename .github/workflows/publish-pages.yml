@@ -1,0 +1,36 @@
+name: Publish runtime programs
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - turtle/tracker.lua
+      - .github/workflows/publish-pages.yml
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stage only reviewed runtime programs
+        run: |
+          mkdir -p site/turtle
+          cp turtle/tracker.lua site/turtle/tracker.lua
+          printf '%s\n' '2026Minecraft runtime downloads. Source and setup: https://github.com/Praxsta/2026Minecraft' > site/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

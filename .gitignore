@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+node_modules/
+*.log
+turtle-dashboard.json
+turtle-dashboard.json.tmp
+config.local.*
+world/
