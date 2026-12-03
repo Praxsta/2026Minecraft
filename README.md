@@ -76,7 +76,8 @@ The private dashboard can queue one wait/report job at a time, show progress, an
 request cancellation. Queued jobs expire after two minutes if not accepted.
 Progress is checkpointed every work second in `relay-job.json`. After reboot the
 client verifies its saved job with the relay and automatically resumes remaining
-work. Offline time does not count; network/GPS overhead extends wall-clock duration.
+work. Shutdown time does not count; network/GPS overhead extends wall-clock duration.
+An accepted wait job can keep working through network outages and report later.
 Cancellation takes effect on the next successful exchange, not instantly. A job
 may finish before cancellation arrives. This is not a builder or mining executor.
 Do not delete or edit progress files while a job is active. `.tmp`/`.bak` files

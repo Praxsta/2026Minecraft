@@ -113,10 +113,15 @@ local function apply_job(remote)
         error("Unsupported/invalid job; refusing it", 0)
     end
     if remote.state == "expired" then
-        if job and job.id == remote.id then
-            print("Job expired before acceptance; stopping local work")
+        if job then
+            if job.id ~= remote.id and job.state == "running" then
+                error("Relay replaced an active job; refusing it", 0)
+            end
+            print("Queued job expired; clearing superseded local state")
             job = nil
-            fs.delete("relay-job.json")
+            for _, suffix in ipairs({"", ".tmp", ".bak"}) do
+                if fs.exists("relay-job.json" .. suffix) then fs.delete("relay-job.json" .. suffix) end
+            end
         end
         verified_job = false
         return false
@@ -169,6 +174,7 @@ repeat
         delay = 10
         wait = delay
         print(os.date("!%H:%M:%S") .. " relay connected")
+        if result.job_status == "superseded" then print("Previous terminal job superseded by current relay state") end
         local job_changed = apply_job(result.job)
         if job_changed then wait = 2 end
         if result.ack_status == "expired" then print("Saved ping acknowledgement expired") end
