@@ -41,11 +41,12 @@ not as an operator. No operator application is included yet.
 
 ## Distribution and privacy
 
-### Optional authenticated HTTPS ping client
+### Optional authenticated HTTPS relay client
 
 The [turtle/relay.lua](turtle/relay.lua) client talks to a separately hosted Azure
 relay. It is not a replacement for the relay backend or a public shared service.
-It supports ONLY receiving a text ping and replying pong; no movement or execution.
+It supports ONLY text ping/pong and a harmless `wait_report` job lasting 1-300
+work seconds. It never moves, digs, places blocks or executes downloaded commands.
 
 ```text
 wget https://praxsta.github.io/2026Minecraft/turtle/relay.lua relay.lua
@@ -70,6 +71,22 @@ nor acknowledgement belongs in Git. `relay --once` performs one exchange for
 diagnosis; a newly received ping's saved pong is sent on the next exchange.
 Keep the turtle and GPS chunks loaded. The dashboard/PC can be disconnected, but
 the relay must be reachable for communication.
+
+The private dashboard can queue one wait/report job at a time, show progress, and
+request cancellation. Queued jobs expire after two minutes if not accepted.
+Progress is checkpointed every work second in `relay-job.json`. After reboot the
+client verifies its saved job with the relay and automatically resumes remaining
+work. Offline time does not count; network/GPS overhead extends wall-clock duration.
+Cancellation takes effect on the next successful exchange, not instantly. A job
+may finish before cancellation arrives. This is not a builder or mining executor.
+Do not delete or edit progress files while a job is active. `.tmp`/`.bak` files
+support checkpoint recovery and must also stay private. Corrupt/mismatched state
+raises an explicit error rather than silently restarting a job.
+
+When updating an existing client, stop it with Ctrl+T, back up only the old
+program, download the new `relay.lua`, then run it again. Keep private config,
+acknowledgement and job files intact. Existing startup programs that run the
+relay do not need changing. No actual deployment URL or token is in this repo.
 
 The Pages workflow publishes only explicitly selected runtime files, preserving
 the `turtle/` and `operator/` layout. New programs must be reviewed and explicitly

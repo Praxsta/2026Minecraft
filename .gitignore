@@ -8,5 +8,9 @@ turtle-dashboard.json.tmp
 relay-config.json
 relay-ack.json
 relay-ack.json.tmp
+relay-ack.json.bak
+relay-job.json
+relay-job.json.tmp
+relay-job.json.bak
 config.local.*
 world/

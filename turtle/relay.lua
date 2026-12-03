@@ -15,8 +15,30 @@ local function write_json(filename, value)
     if not handle then error("Cannot save relay state: " .. tostring(reason), 0) end
     handle.write(textutils.serializeJSON(value))
     handle.close()
-    if fs.exists(filename) then fs.delete(filename) end
+    if fs.exists(filename .. ".bak") then fs.delete(filename .. ".bak") end
+    if fs.exists(filename) then fs.move(filename, filename .. ".bak") end
     fs.move(filename .. ".tmp", filename)
+    if fs.exists(filename .. ".bak") then fs.delete(filename .. ".bak") end
+end
+
+local function restore_json(filename)
+    if fs.exists(filename) then return read_json(filename) end
+    for _, suffix in ipairs({".tmp", ".bak"}) do
+        if fs.exists(filename .. suffix) then
+            local value = read_json(filename .. suffix)
+            fs.move(filename .. suffix, filename)
+            return value
+        end
+    end
+end
+
+local function valid_job(job)
+    return type(job) == "table" and type(job.id) == "string" and
+        job.id:match("^[%x%-]+$") and #job.id == 36 and job.kind == "wait_report" and
+        type(job.duration_seconds) == "number" and job.duration_seconds % 1 == 0 and
+        job.duration_seconds >= 1 and job.duration_seconds <= 300 and
+        type(job.elapsed_seconds) == "number" and job.elapsed_seconds % 1 == 0 and
+        job.elapsed_seconds >= 0 and job.elapsed_seconds <= job.duration_seconds
 end
 
 local config = read_json("relay-config.json")
@@ -29,12 +51,18 @@ if type(config.endpoint) ~= "string" or
 end
 if not http then error("HTTP is disabled; ask the server owner to enable the approved relay host", 0) end
 
-local saved = fs.exists("relay-ack.json") and read_json("relay-ack.json") or nil
+local saved = restore_json("relay-ack.json")
 if saved and (type(saved.id) ~= "string" or #saved.id > 128 or saved.reply ~= "pong") then
     error("Invalid relay-ack.json; inspect the saved acknowledgement", 0)
 end
+local job = restore_json("relay-job.json")
+if job and (not valid_job(job) or
+    (job.state ~= "running" and job.state ~= "completed" and job.state ~= "cancelled")) then
+    error("Invalid relay-job.json; inspect saved progress", 0)
+end
+local verified_job = false
 local delay = 10
-print("Ping-only relay: " .. config.device_id)
+print("Relay: " .. config.device_id .. " (ping + wait/report jobs)")
 print("No movement or arbitrary code execution. Ctrl+T to stop.")
 
 local function exchange()
@@ -44,7 +72,8 @@ local function exchange()
         label = os.getComputerLabel() or ("Computer " .. os.getComputerID()),
         role = turtle and "turtle" or "computer", timestamp_ms = os.epoch("utc"),
         gps_status = x and "available" or "unavailable",
-        activity = "Ping-only HTTPS relay"
+        activity = job and ("Wait/report: " .. job.state) or "HTTPS relay idle",
+        job_protocol = 1
     }
     if x then report.position = {x = x, y = y, z = z} end
     if turtle then
@@ -57,7 +86,8 @@ local function exchange()
     local response, reason, failure = http.post({
         url = config.endpoint .. "/api/exchange", redirect = false, timeout = 15,
         headers = {["Authorization"] = "Bearer " .. config.token, ["Content-Type"] = "application/json"},
-        body = textutils.serializeJSON({device_id = config.device_id, report = report, ack = saved})
+        body = textutils.serializeJSON({device_id = config.device_id, report = report, ack = saved,
+            job = job and {id = job.id, state = job.state, elapsed_seconds = job.elapsed_seconds} or nil})
     })
     if not response then
         local status = failure and failure.getResponseCode()
@@ -73,6 +103,64 @@ local function exchange()
     return result
 end
 
+local function apply_job(remote)
+    if remote == nil or remote == textutils.json_null then
+        if job then error("Relay lost the saved job; refusing to discard progress", 0) end
+        return false
+    end
+    if not valid_job(remote) or not ({queued = true, running = true, cancelling = true,
+        completed = true, cancelled = true, expired = true})[remote.state] then
+        error("Unsupported/invalid job; refusing it", 0)
+    end
+    if remote.state == "expired" then
+        if job and job.id == remote.id then
+            print("Job expired before acceptance; stopping local work")
+            job = nil
+            fs.delete("relay-job.json")
+        end
+        verified_job = false
+        return false
+    end
+    if job and job.id ~= remote.id and job.state == "running" then
+        error("Relay replaced an active job; refusing it", 0)
+    end
+    local changed = not job or job.id ~= remote.id
+    if changed then
+        job = {id = remote.id, kind = remote.kind, duration_seconds = remote.duration_seconds,
+            elapsed_seconds = remote.elapsed_seconds, state = "running"}
+    elseif remote.elapsed_seconds > job.elapsed_seconds or remote.duration_seconds ~= job.duration_seconds then
+        error("Local job progress disagrees with relay; inspect saved state", 0)
+    end
+    if remote.state == "cancelling" and job.state ~= "completed" then
+        changed = changed or job.state ~= "cancelled"
+        job.state = "cancelled"
+    elseif remote.state == "completed" or remote.state == "cancelled" then
+        changed = changed or job.state ~= remote.state
+        job.state = remote.state
+    end
+    verified_job = true
+    if changed then
+        write_json("relay-job.json", job)
+        print("Job " .. job.id .. ": " .. job.state .. " " .. job.elapsed_seconds .. "/" .. job.duration_seconds)
+    end
+    return changed
+end
+
+local function wait_with_progress(seconds)
+    for _ = 1, seconds do
+        sleep(1)
+        if verified_job and job and job.state == "running" then
+            job.elapsed_seconds = math.min(job.duration_seconds, job.elapsed_seconds + 1)
+            if job.elapsed_seconds == job.duration_seconds then job.state = "completed" end
+            write_json("relay-job.json", job)
+            if job.state == "completed" then
+                print("Job complete; report pending")
+                return
+            end
+        end
+    end
+end
+
 repeat
     local result, reason = exchange()
     local acknowledge_now = false
@@ -81,6 +169,9 @@ repeat
         delay = 10
         wait = delay
         print(os.date("!%H:%M:%S") .. " relay connected")
+        local job_changed = apply_job(result.job)
+        if job_changed then wait = 2 end
+        if result.ack_status == "expired" then print("Saved ping acknowledgement expired") end
         local command = result.command
         if command ~= nil and command ~= textutils.json_null then
             if type(command) ~= "table" or command.kind ~= "ping" or
@@ -106,5 +197,5 @@ repeat
         print("Retry in " .. delay .. " seconds")
         delay = math.min(delay * 2, 120)
     end
-    if not once and not acknowledge_now then sleep(wait) end
+    if not once and not acknowledge_now then wait_with_progress(wait) end
 until once
