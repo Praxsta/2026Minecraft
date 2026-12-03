@@ -12,5 +12,8 @@ relay-ack.json.bak
 relay-job.json
 relay-job.json.tmp
 relay-job.json.bak
+relay-name.json
+relay-name.json.tmp
+relay-name.json.bak
 config.local.*
 world/

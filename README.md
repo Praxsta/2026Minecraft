@@ -46,7 +46,8 @@ not as an operator. No operator application is included yet.
 The [turtle/relay.lua](turtle/relay.lua) client talks to a separately hosted Azure
 relay. It is not a replacement for the relay backend or a public shared service.
 It supports ONLY text ping/pong and a harmless `wait_report` job lasting 1-300
-work seconds. It never moves, digs, places blocks or executes downloaded commands.
+work seconds, plus authenticated ComputerCraft label changes. It never moves,
+digs, places blocks or executes downloaded commands.
 
 ```text
 wget https://praxsta.github.io/2026Minecraft/turtle/relay.lua relay.lua
@@ -71,6 +72,13 @@ nor acknowledgement belongs in Git. `relay --once` performs one exchange for
 diagnosis; a newly received ping's saved pong is sent on the next exchange.
 Keep the turtle and GPS chunks loaded. The dashboard/PC can be disconnected, but
 the relay must be reachable for communication.
+
+The private dashboard can request a ComputerCraft name of 1-32 printable ASCII
+characters. The runtime changes the real `os.getComputerLabel()` value, reads it
+back, and saves an acknowledgement in private `relay-name.json` so a reboot can
+finish confirmation. This is a label, not a floating name tag above the turtle.
+Pending requests wait for the updated client to connect; they do not expire.
+Never commit the saved name/acknowledgement files or their `.tmp`/`.bak` variants.
 
 The private dashboard can queue one wait/report job at a time, show progress, and
 request cancellation. Queued jobs expire after two minutes if not accepted.

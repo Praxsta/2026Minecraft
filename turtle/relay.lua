@@ -61,8 +61,17 @@ if job and (not valid_job(job) or
     error("Invalid relay-job.json; inspect saved progress", 0)
 end
 local verified_job = false
+local function valid_name(value)
+    return type(value) == "string" and #value >= 1 and #value <= 32 and
+        not value:find("[^ -~]") and not value:match("^%s") and not value:match("%s$")
+end
+local rename_ack = restore_json("relay-name.json")
+if rename_ack and (type(rename_ack.id) ~= "string" or #rename_ack.id ~= 36 or not valid_name(rename_ack.label)) then
+    error("Invalid relay-name.json; inspect saved name acknowledgement", 0)
+end
 local delay = 10
 print("Relay: " .. config.device_id .. " (ping + wait/report jobs)")
+print("Name: " .. (os.getComputerLabel() or ("Computer " .. os.getComputerID())))
 print("No movement or arbitrary code execution. Ctrl+T to stop.")
 
 local function exchange()
@@ -73,7 +82,7 @@ local function exchange()
         role = turtle and "turtle" or "computer", timestamp_ms = os.epoch("utc"),
         gps_status = x and "available" or "unavailable",
         activity = job and ("Wait/report: " .. job.state) or "HTTPS relay idle",
-        job_protocol = 1
+        job_protocol = 1, rename_protocol = 1
     }
     if x then report.position = {x = x, y = y, z = z} end
     if turtle then
@@ -87,6 +96,7 @@ local function exchange()
         url = config.endpoint .. "/api/exchange", redirect = false, timeout = 15,
         headers = {["Authorization"] = "Bearer " .. config.token, ["Content-Type"] = "application/json"},
         body = textutils.serializeJSON({device_id = config.device_id, report = report, ack = saved,
+            rename_ack = rename_ack and rename_ack.label == report.label and rename_ack or nil,
             job = job and {id = job.id, state = job.state, elapsed_seconds = job.elapsed_seconds} or nil})
     })
     if not response then
@@ -174,6 +184,17 @@ repeat
         delay = 10
         wait = delay
         print(os.date("!%H:%M:%S") .. " relay connected")
+        local rename = result.rename
+        if rename ~= nil and rename ~= textutils.json_null then
+            if type(rename) ~= "table" or type(rename.id) ~= "string" or #rename.id ~= 36 or
+                not valid_name(rename.label) then error("Invalid rename request; refusing it", 0) end
+            os.setComputerLabel(rename.label)
+            if os.getComputerLabel() ~= rename.label then error("Computer label did not change", 0) end
+            rename_ack = {id = rename.id, label = rename.label}
+            write_json("relay-name.json", rename_ack)
+            print("Name: " .. rename.label)
+            acknowledge_now = true
+        end
         if result.job_status == "superseded" then print("Previous terminal job superseded by current relay state") end
         local job_changed = apply_job(result.job)
         if job_changed then wait = 2 end
