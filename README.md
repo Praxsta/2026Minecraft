@@ -45,9 +45,11 @@ not as an operator. No operator application is included yet.
 
 The [turtle/relay.lua](turtle/relay.lua) client talks to a separately hosted Azure
 relay. It is not a replacement for the relay backend or a public shared service.
-It supports ONLY text ping/pong and a harmless `wait_report` job lasting 1-300
-work seconds, plus authenticated ComputerCraft label changes and reboot. It never moves,
-digs, places blocks or executes downloaded commands.
+By itself it supports text ping/pong and a harmless `wait_report` job lasting 1-300
+work seconds, plus authenticated ComputerCraft label changes and reboot. With the
+separately installed local `navigation.lua` module, turtles also support explicit
+manual calibration and bounded mining commands (see below). Neither mode executes
+downloaded commands or arbitrary server-provided code.
 
 ```text
 wget https://praxsta.github.io/2026Minecraft/turtle/relay.lua relay.lua
@@ -98,13 +100,72 @@ client verifies its saved job with the relay and automatically resumes remaining
 work. Shutdown time does not count; network/GPS overhead extends wall-clock duration.
 An accepted wait job can keep working through network outages and report later.
 Cancellation takes effect on the next successful exchange, not instantly. A job
-may finish before cancellation arrives. This is not a builder or mining executor.
+may finish before cancellation arrives. Wait/report jobs never change the world.
 Do not delete or edit progress files while a job is active. `.tmp`/`.bak` files
 support checkpoint recovery and must also stay private. Corrupt/mismatched state
 raises an explicit error rather than silently restarting a job.
 
+#### Optional bounded navigation module
+
+Install both reviewed files in the turtle's root:
+
+```text
+wget https://praxsta.github.io/2026Minecraft/turtle/relay.lua relay.lua
+wget https://praxsta.github.io/2026Minecraft/turtle/navigation.lua navigation.lua
+```
+
+Stop the existing client and back up/remove the old programs before downloading
+over existing filenames. Preserve private configuration and state files.
+Installing only `relay.lua` leaves navigation disabled with a startup warning.
+Ordinary computers never advertise navigation.
+
+No motion occurs without an explicit authenticated mining command. First manually
+verify the turtle's exact integer coordinates, cardinal heading, world identifier
+and namespaced dimension, then submit calibration through the relay. There are no
+default worlds or inferred headings. Calibration is operator evidence, not proof
+of a Minecraft world/dimension. GPS remains independent telemetry; disagreement
+marks the tracked location uncertain instead of moving it to GPS coordinates.
+
+The first mining executor makes a horizontal 1x1 straight tunnel of length 1-16.
+Start with **empty inventory**, sufficient fuel for the round trip, an equipped
+pickaxe upgrade, and an inventory peripheral **directly below** the calibrated
+start/home. A sword, scanner and modem are not required for navigation.
+Only a small built-in vanilla stone/soil/ore allowlist may be dug; unknown blocks,
+containers, fluids, protected blocks and unbreakable blocks stop the mission.
+The executor starts returning at 128 outbound action attempts, with an absolute
+mission cap of 256. Dig, forward, back and downward unloading attempts count,
+including failed attempts and falling-block retries; this is not a distance limit.
+Inventory handling counts occupied slots and unloads everything at home. It does
+not evaluate item value, sort/discard items, map resources or mine downward.
+
+Each successful HTTPS exchange authorizes at most one physical action. Outages
+pause navigation without changing the existing polling/backoff interval.
+The turtle returns with `back()` along its recorded straight route without
+turning or digging obstacles. Cancellation returns and unloads before reporting
+cancelled; an obstruction reports blocked, never a fictitious successful return.
+Full inventory or the dig budget returns early; the final detail records the
+actual tunnel length. Unloading is only downward at verified tracked home after
+checking the inventory peripheral again. A missing/full chest blocks with items
+retained; never remove the chest while the turtle is working.
+
+Private `relay-navigation.json` journals calibration, mission progress and each
+physical action's intent. Keep it and its `.tmp`/`.bak` files intact and private.
+A reboot between committed actions can resume only after the relay confirms the
+same task. An interrupted/uncommitted action instead blocks with uncertain
+location; inspect the real turtle, then issue a **new calibration** to recover.
+Do not delete state to retry a move. Corrupt state raises an explicit error.
+Superseded task IDs remain recorded to prevent replay.
+
+Protocol-capable turtles advertise `report.navigation_protocol = 1`, with optional
+`report.location` containing world, dimension, integer position, heading and
+confidence. Existing `report.position` and `gps_status` remain GPS-only.
+The `automation` acknowledgement carries task ID, state, physical-action count
+(`steps`, not tunnel distance), and detail. `relay --once` may execute one explicitly
+authorized navigation action; it is not a dry run.
+
 When updating an existing client, stop it with Ctrl+T, back up only the old
-program, download the new `relay.lua`, then run it again. Keep private config,
+programs, install the new `relay.lua` and optional reviewed `navigation.lua`, then run
+the relay again. Keep private config,
 acknowledgement and job files intact. Existing startup programs that run the
 relay do not need changing. No actual deployment URL or token is in this repo.
 

@@ -83,12 +83,26 @@ if reboot_state and (not valid_request_id(reboot_state.id) or
     error("Invalid relay-reboot.json; inspect saved reboot state", 0)
 end
 local delay = 1
+local navigation
+if turtle then
+    -- Local, explicitly installed code only; old deployments retain the harmless relay.
+    if fs.exists("navigation.lua") then
+        local chunk, reason = loadfile("navigation.lua")
+        if not chunk then error("Cannot load navigation.lua: " .. tostring(reason), 0) end
+        navigation = chunk().new({read = restore_json, save = write_json,
+            turtle = turtle, peripheral = peripheral, null = textutils.json_null})
+    else
+        print("WARNING: navigation.lua not installed; navigation capability disabled")
+    end
+end
 print("Relay: " .. config.device_id .. " (ping + wait/report jobs)")
 print("Name: " .. (os.getComputerLabel() or ("Computer " .. os.getComputerID())))
-print("No movement or arbitrary code execution. Ctrl+T to stop.")
+print(navigation and "Movement only by explicit bounded automation. Ctrl+T to stop." or
+    "No movement or arbitrary code execution. Ctrl+T to stop.")
 
 local function exchange()
     local x, y, z = gps.locate(2, false)
+    if navigation then navigation.observe_gps(x, y, z) end
     local report = {
         schema_version = 1, computer_id = os.getComputerID(),
         label = os.getComputerLabel() or ("Computer " .. os.getComputerID()),
@@ -98,6 +112,10 @@ local function exchange()
         job_protocol = 1, rename_protocol = 1, reboot_protocol = 1, boot_id = boot_id
     }
     if x then report.position = {x = x, y = y, z = z} end
+    if navigation then
+        report.navigation_protocol = 1
+        report.location = navigation.report()
+    end
     if turtle then
         report.fuel = turtle.getFuelLevel()
         report.occupied_slots = 0
@@ -109,6 +127,7 @@ local function exchange()
         url = config.endpoint .. "/api/exchange", redirect = false, timeout = 15,
         headers = {["Authorization"] = "Bearer " .. config.token, ["Content-Type"] = "application/json"},
         body = textutils.serializeJSON({device_id = config.device_id, report = report, ack = saved,
+            automation = navigation and navigation.progress() or nil,
             rename_ack = rename_ack and rename_ack.label == report.label and rename_ack or nil,
             reboot_ack = reboot_state and reboot_state.phase ~= "confirmed" and {
                 id = reboot_state.id, origin_boot_id = reboot_state.origin_boot_id,
@@ -267,6 +286,9 @@ repeat
                 acknowledge_now = true
                 print("Reboot prepared; awaiting relay acceptance")
             else print("Expired reboot ignored") end
+        end
+        if navigation then
+            navigation.apply(result.automation, result.server_time_ms, result.automation_status)
         end
     else
         print("Relay unavailable: " .. tostring(reason))
