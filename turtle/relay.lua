@@ -1,4 +1,9 @@
 local once = ... == "--once"
+local program = shell and shell.getRunningProgram and shell.getRunningProgram() or "relay.lua"
+local directory = fs.getDir and fs.getDir(program) or ""
+if directory ~= "" and directory:sub(1, 1) ~= "/" then directory = "/" .. directory end
+if shell and shell.setDir then shell.setDir("/") end
+local function sibling(name) return directory == "" and name or directory .. "/" .. name end
 
 local function read_json(filename)
     local handle, reason = fs.open(filename, "r")
@@ -84,10 +89,19 @@ if reboot_state and (not valid_request_id(reboot_state.id) or
 end
 local delay = 1
 local navigation
+local update
+local runtime_identity
+if fs.exists(sibling("updater.lua")) and fs.exists(sibling("sha256.lua")) then
+    local updater = assert(loadfile(sibling("updater.lua")))()
+    local hash = assert(loadfile(sibling("sha256.lua")))()
+    runtime_identity = updater.identity(directory, hash)
+    update = updater.new({read = restore_json, save = write_json, identity = runtime_identity,
+        boot_id = boot_id, once = once, hash = hash, reboot = function() os.reboot() end})
+end
 if turtle then
     -- Local, explicitly installed code only; old deployments retain the harmless relay.
-    if fs.exists("navigation.lua") then
-        local chunk, reason = loadfile("navigation.lua")
+    if fs.exists(sibling("navigation.lua")) then
+        local chunk, reason = loadfile(sibling("navigation.lua"))
         if not chunk then error("Cannot load navigation.lua: " .. tostring(reason), 0) end
         navigation = chunk().new({read = restore_json, save = write_json,
             turtle = turtle, peripheral = peripheral, null = textutils.json_null})
@@ -112,6 +126,11 @@ local function exchange()
         job_protocol = 1, rename_protocol = 1, reboot_protocol = 1, boot_id = boot_id
     }
     if x then report.position = {x = x, y = y, z = z} end
+    if runtime_identity then
+        report.update_protocol = 1
+        report.runtime_version = runtime_identity.version
+        report.runtime_published_at = runtime_identity.published_at
+    end
     if navigation then
         report.navigation_protocol = 1
         report.location = navigation.report()
@@ -128,6 +147,7 @@ local function exchange()
         headers = {["Authorization"] = "Bearer " .. config.token, ["Content-Type"] = "application/json"},
         body = textutils.serializeJSON({device_id = config.device_id, report = report, ack = saved,
             automation = navigation and navigation.progress() or nil,
+            update = update and update.ack() or nil,
             rename_ack = rename_ack and rename_ack.label == report.label and rename_ack or nil,
             reboot_ack = reboot_state and reboot_state.phase ~= "confirmed" and {
                 id = reboot_state.id, origin_boot_id = reboot_state.origin_boot_id,
@@ -219,6 +239,17 @@ repeat
         delay = 1
         wait = delay
         print(os.date("!%H:%M:%S") .. " relay connected")
+        local function nonterminal(value)
+            return type(value) == "table" and
+                ({queued = true, accepted = true, running = true, returning = true, cancelling = true})[value.state]
+        end
+        if update then
+            local busy = nonterminal(job) or nonterminal(result.job) or
+                nonterminal(navigation and navigation.progress()) or nonterminal(result.automation) or
+                (reboot_state and reboot_state.phase ~= "confirmed") or
+                (result.reboot ~= nil and result.reboot ~= textutils.json_null) or result.reboot_status == "accepted"
+            acknowledge_now = update.apply(result.update, result.update_status, result.server_time_ms, busy) or acknowledge_now
+        end
         local rename = result.rename
         if rename ~= nil and rename ~= textutils.json_null then
             if type(rename) ~= "table" or type(rename.id) ~= "string" or #rename.id ~= 36 or
