@@ -107,6 +107,8 @@ raises an explicit error rather than silently restarting a job.
 
 #### Optional bounded navigation module
 
+For managed installations, the installer below includes this module automatically.
+
 Install both reviewed files in the turtle's root:
 
 ```text
@@ -168,6 +170,44 @@ programs, install the new `relay.lua` and optional reviewed `navigation.lua`, th
 the relay again. Keep private config,
 acknowledgement and job files intact. Existing startup programs that run the
 relay do not need changing. No actual deployment URL or token is in this repo.
+
+### Managed installation and dashboard updates
+
+On an idle, already-enrolled turtle, stop the old relay with Ctrl+T and run:
+
+```text
+wget run https://praxsta.github.io/2026Minecraft/install.lua
+```
+
+The generated installer bundles the reviewed bootstrap/updater/hash code. It
+downloads the fixed public `release.json` manifest and only its allowlisted,
+commit-pinned runtime files, checking size, SHA256 and Lua syntax. Private
+configuration, calibration, action intents and acknowledgements remain untouched.
+It creates startup only when absent; existing startup must run `relay.lua`.
+The installer prints a unique legacy backup and manual recovery command before
+substitution. Keep that recovery command: the first conversion has a small
+delete/move interruption window. Later updates never replace the stable launcher.
+
+Root `relay.lua` becomes a stable launcher for the release selected by private
+`relay-active.json`. Executables live under `relay-releases/<commit>/`; modules
+load from that same directory. The runtime advertises its installed commit/date
+and update capability. In the private dashboard, **Update runtime** requires
+confirmation and an idle device, verifies the complete new release, switches the
+active pointer and restarts. Completion requires the target commit reporting
+after restart. No movement/calibration is commanded.
+
+Download/hash/syntax failures retain the previous active release and report an
+explicit error. Interrupted pointer changes recover using the saved activation
+files. Never delete/edit activation or update journals while an update is active.
+Old releases are retained; free disk space is checked, not recovered by deleting
+unrelated files. `relay --once` never installs or restarts for updates.
+
+Publication uses `tools/publish-runtime.cjs` to build a fixed-file Pages artifact.
+Version is the source Git commit, date is its commit time, and all Lua bytes use
+LF line endings before hashing. SHA256 detects corrupt/mixed downloads; the
+existing HTTPS GitHub Pages origin remains the trusted code-distribution source.
+A queued release replaced by a later Pages deployment may no longer be available:
+that fails safely; check the latest release and retry rather than changing URLs.
 
 The Pages workflow publishes only explicitly selected runtime files, preserving
 the `turtle/` and `operator/` layout. New programs must be reviewed and explicitly

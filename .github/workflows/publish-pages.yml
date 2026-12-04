@@ -7,6 +7,11 @@ on:
       - turtle/tracker.lua
       - turtle/relay.lua
       - turtle/navigation.lua
+      - turtle/updater.lua
+      - turtle/sha256.lua
+      - turtle/launcher.lua
+      - turtle/install.lua
+      - tools/publish-runtime.cjs
       - .github/workflows/publish-pages.yml
 permissions:
   contents: read
@@ -19,12 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Stage only reviewed runtime programs
-        run: |
-          mkdir -p site/turtle
-          cp turtle/tracker.lua site/turtle/tracker.lua
-          cp turtle/relay.lua site/turtle/relay.lua
-          cp turtle/navigation.lua site/turtle/navigation.lua
-          printf '%s\n' '2026Minecraft runtime downloads. Source and setup: https://github.com/Praxsta/2026Minecraft' > site/index.html
+        run: node tools/publish-runtime.cjs
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
