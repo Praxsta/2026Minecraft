@@ -134,6 +134,8 @@ local function exchange()
     if navigation then
         report.navigation_protocol = 1
         report.location = navigation.report()
+        report.preflight_protocol = 1
+        report.preflight = navigation.preflight()
     end
     if turtle then
         report.fuel = turtle.getFuelLevel()
@@ -319,6 +321,9 @@ repeat
             else print("Expired reboot ignored") end
         end
         if navigation then
+            if result.movement_calibration_required then
+                navigation.invalidate("Offline/restart detected; verify coordinates and recalibrate facing")
+            end
             navigation.apply(result.automation, result.server_time_ms, result.automation_status)
         end
     else

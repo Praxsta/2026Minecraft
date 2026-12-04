@@ -104,6 +104,15 @@ function M.new(deps)
         stop("Interrupted action; position/inventory uncertain. Operator calibration required")
     end
     local self = {}
+    function self.invalidate(reason)
+        if s.location then
+            local changed = s.location.confidence ~= "uncertain" or s.safety_reason ~= reason
+            s.location.confidence, s.safety_reason = "uncertain", reason
+            if s.mission and active[s.mission.state] then stop(reason)
+            elseif changed then save() end
+        end
+    end
+    if not s.intent then self.invalidate("Startup/reconnect: verify coordinates and recalibrate facing") end
     function self.report()
         return copy(s.location)
     end
@@ -115,8 +124,7 @@ function M.new(deps)
         if x ~= nil and trusted(s.location) then
             local p = s.location.position
             if x ~= p.x or y ~= p.y or z ~= p.z then
-                s.location.confidence = "uncertain"
-                stop("GPS mismatch; operator must verify position, world and heading then calibrate")
+                self.invalidate("GPS mismatch; operator must verify position, world and heading then calibrate")
             end
         end
     end
@@ -137,6 +145,38 @@ function M.new(deps)
             end
         end
         return occupied, first
+    end
+    local function equipment()
+        if type(turtle.getEquippedLeft) ~= "function" or type(turtle.getEquippedRight) ~= "function" then
+            return {left = "unknown", right = "unknown"}
+        end
+        local left, right = turtle.getEquippedLeft(), turtle.getEquippedRight()
+        return {left = left and left.name or "empty", right = right and right.name or "empty"}
+    end
+    function self.preflight(length)
+        local reasons, equipped = {}, equipment()
+        if not trusted(s.location) or s.intent then
+            reasons[#reasons + 1] = s.safety_reason or "Verified coordinates and facing calibration required"
+        end
+        if equipped.left ~= "minecraft:diamond_pickaxe" and equipped.right ~= "minecraft:diamond_pickaxe" then
+            local detail = "Equipped diamond pickaxe required; upgrades: " .. equipped.left .. ", " .. equipped.right
+            for slot = 1, 16 do
+                local item = turtle.getItemDetail(slot)
+                if item and item.name == "minecraft:diamond_pickaxe" then
+                    detail = "Diamond pickaxe in inventory slot " .. slot .. "; equip it before mining (no automatic swapping)"
+                    break
+                end
+            end
+            reasons[#reasons + 1] = detail
+        end
+        if inventory() ~= 0 then reasons[#reasons + 1] = "Inventory must be empty before mining" end
+        if not chest() then reasons[#reasons + 1] = "Inventory peripheral required directly below home" end
+        local fuel = turtle.getFuelLevel()
+        if fuel ~= "unlimited" and (not finite(fuel) or fuel < 2 * (length or 1)) then
+            reasons[#reasons + 1] = "Insufficient fuel for outbound and return"
+        end
+        return {mine = {ready = #reasons == 0, detail = string.sub(table.concat(reasons, "; "), 1, 512)},
+            equipment = equipped}
     end
     local function action(name, on_success)
         local task = s.mission
@@ -167,6 +207,10 @@ function M.new(deps)
         if not active[task.state] then return end
         if not trusted(s.location) or s.intent then stop("Location uncertain; calibration required"); return end
         if task.phase == "outbound" then
+            local equipped = equipment()
+            if equipped.left ~= "minecraft:diamond_pickaxe" and equipped.right ~= "minecraft:diamond_pickaxe" then
+                stop("Required diamond pickaxe is no longer equipped"); return
+            end
             if inventory() == 16 then returning("Inventory capacity reached; returning early")
             elseif task.actions >= 128 then returning("Dig/action budget reached; returning early")
             elseif task.distance == task.parameters.length then returning("Requested tunnel length reached")
@@ -259,6 +303,7 @@ function M.new(deps)
             if task.kind == "calibrate" then
                 s.location = copy(task.parameters)
                 s.location.confidence = "manual"
+                s.safety_reason = nil
                 s.intent = nil
                 task.state, task.detail = "completed", "Manual calibration saved"
                 save()
@@ -268,12 +313,8 @@ function M.new(deps)
             task.home, task.distance, task.outbound, task.actions = copy(s.location), 0, 0, 0
             task.phase = "outbound"
             task.detail = "Mining tunnel 0/" .. task.parameters.length
-            if inventory() ~= 0 then stop("Inventory must be empty before mining"); return end
-            if not chest() then stop("Inventory peripheral required directly below home"); return end
-            local fuel = turtle.getFuelLevel()
-            if fuel ~= "unlimited" and (not finite(fuel) or fuel < 2 * task.parameters.length) then
-                stop("Insufficient fuel for outbound and return"); return
-            end
+            local checks = self.preflight(task.parameters.length)
+            if not checks.mine.ready then stop(checks.mine.detail); return end
             save()
         else
             -- Never replace durable local progress with a stale running response.

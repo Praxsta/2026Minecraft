@@ -152,9 +152,10 @@ retained; never remove the chest while the turtle is working.
 
 Private `relay-navigation.json` journals calibration, mission progress and each
 physical action's intent. Keep it and its `.tmp`/`.bak` files intact and private.
-A reboot between committed actions can resume only after the relay confirms the
-same task. An interrupted/uncommitted action instead blocks with uncertain
-location; inspect the real turtle, then issue a **new calibration** to recover.
+A reboot, or a relay communication gap exceeding 35 seconds, invalidates facing
+and blocks movement even at a committed checkpoint. GPS can verify position,
+not facing. Inspect the real turtle and issue a **new calibration** before a new
+movement job. An interrupted/uncommitted action also marks position uncertain.
 Do not delete state to retry a move. Corrupt state raises an explicit error.
 Superseded task IDs remain recorded to prevent replay.
 
@@ -201,6 +202,15 @@ explicit error. Interrupted pointer changes recover using the saved activation
 files. Never delete/edit activation or update journals while an update is active.
 Old releases are retained; free disk space is checked, not recovered by deleting
 unrelated files. `relay --once` never installs or restarts for updates.
+
+Movement pre-checks run both before queueing and on the turtle before execution.
+Mining requires trusted coordinates, freshly calibrated cardinal facing, an
+equipped diamond pickaxe, empty inventory, a home inventory below and enough fuel.
+The installed upgrades are read without swapping them (CC:Tweaked 1.116+).
+A carried pickaxe is identified but is not treated as equipped; equip it manually
+so the program cannot accidentally remove a chunk controller or passenger upgrade.
+Missing inspection APIs/facilities fail explicitly. The tool is rechecked while
+mining. Ping, naming, reporting and updates do not require a mining tool.
 
 Publication uses `tools/publish-runtime.cjs` to build a fixed-file Pages artifact.
 Version is the source Git commit, date is its commit time, and all Lua bytes use
