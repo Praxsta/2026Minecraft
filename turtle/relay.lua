@@ -69,6 +69,19 @@ local rename_ack = restore_json("relay-name.json")
 if rename_ack and (type(rename_ack.id) ~= "string" or #rename_ack.id ~= 36 or not valid_name(rename_ack.label)) then
     error("Invalid relay-name.json; inspect saved name acknowledgement", 0)
 end
+local function valid_request_id(value)
+    if type(value) ~= "string" then return false end
+    local a, b, c, d, e = value:match("^(%x+)%-(%x+)%-(%x+)%-(%x+)%-(%x+)$")
+    return a and #a == 8 and #b == 4 and #c == 4 and #d == 4 and #e == 12
+end
+local boot_id = string.format("%.0f", os.epoch("utc")) .. "-" .. os.getComputerID() .. "-" .. math.random(1, 2147483647)
+local reboot_state = restore_json("relay-reboot.json")
+if reboot_state and (not valid_request_id(reboot_state.id) or
+    type(reboot_state.origin_boot_id) ~= "string" or #reboot_state.origin_boot_id > 128 or
+    not reboot_state.origin_boot_id:match("^[%w_%-]+$") or
+    not ({prepared = true, committed = true, confirmed = true})[reboot_state.phase]) then
+    error("Invalid relay-reboot.json; inspect saved reboot state", 0)
+end
 local delay = 10
 print("Relay: " .. config.device_id .. " (ping + wait/report jobs)")
 print("Name: " .. (os.getComputerLabel() or ("Computer " .. os.getComputerID())))
@@ -82,7 +95,7 @@ local function exchange()
         role = turtle and "turtle" or "computer", timestamp_ms = os.epoch("utc"),
         gps_status = x and "available" or "unavailable",
         activity = job and ("Wait/report: " .. job.state) or "HTTPS relay idle",
-        job_protocol = 1, rename_protocol = 1
+        job_protocol = 1, rename_protocol = 1, reboot_protocol = 1, boot_id = boot_id
     }
     if x then report.position = {x = x, y = y, z = z} end
     if turtle then
@@ -97,6 +110,9 @@ local function exchange()
         headers = {["Authorization"] = "Bearer " .. config.token, ["Content-Type"] = "application/json"},
         body = textutils.serializeJSON({device_id = config.device_id, report = report, ack = saved,
             rename_ack = rename_ack and rename_ack.label == report.label and rename_ack or nil,
+            reboot_ack = reboot_state and reboot_state.phase ~= "confirmed" and {
+                id = reboot_state.id, origin_boot_id = reboot_state.origin_boot_id,
+                stage = reboot_state.origin_boot_id == boot_id and "prepared" or "resumed"} or nil,
             job = job and {id = job.id, state = job.state, elapsed_seconds = job.elapsed_seconds} or nil})
     })
     if not response then
@@ -218,6 +234,40 @@ repeat
             else
                 print("Expired ping ignored")
             end
+        end
+        if result.reboot_status then
+            if not ({accepted = true, completed = true, superseded = true, expired = true, duplicate = true})[result.reboot_status] then
+                error("Invalid reboot status; refusing it", 0)
+            end
+            if result.reboot_status == "accepted" then
+                if not once and reboot_state and reboot_state.origin_boot_id == boot_id and reboot_state.phase == "prepared" then
+                    reboot_state.phase = "committed"
+                    write_json("relay-reboot.json", reboot_state)
+                    print("Remote reboot accepted; restarting")
+                    os.reboot()
+                    error("os.reboot returned unexpectedly; refusing repeated attempts", 0)
+                end
+            elseif reboot_state and reboot_state.phase ~= "confirmed" then
+                reboot_state.phase = "confirmed"
+                write_json("relay-reboot.json", reboot_state)
+                print("Reboot status: " .. result.reboot_status)
+            end
+        end
+        local reboot = result.reboot
+        if reboot ~= nil and reboot ~= textutils.json_null then
+            if type(reboot) ~= "table" or not valid_request_id(reboot.id) or reboot.boot_id ~= boot_id or
+                type(reboot.expires_at_ms) ~= "number" or reboot.expires_at_ms ~= reboot.expires_at_ms then
+                error("Invalid reboot request; refusing it", 0)
+            end
+            if reboot.expires_at_ms > result.server_time_ms then
+                if reboot_state and reboot_state.id == reboot.id and reboot_state.phase ~= "prepared" then
+                    error("Reboot already committed; refusing repeated execution", 0)
+                end
+                reboot_state = {id = reboot.id, origin_boot_id = boot_id, phase = "prepared"}
+                write_json("relay-reboot.json", reboot_state)
+                acknowledge_now = true
+                print("Reboot prepared; awaiting relay acceptance")
+            else print("Expired reboot ignored") end
         end
     else
         print("Relay unavailable: " .. tostring(reason))

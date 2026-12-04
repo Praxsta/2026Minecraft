@@ -46,7 +46,7 @@ not as an operator. No operator application is included yet.
 The [turtle/relay.lua](turtle/relay.lua) client talks to a separately hosted Azure
 relay. It is not a replacement for the relay backend or a public shared service.
 It supports ONLY text ping/pong and a harmless `wait_report` job lasting 1-300
-work seconds, plus authenticated ComputerCraft label changes. It never moves,
+work seconds, plus authenticated ComputerCraft label changes and reboot. It never moves,
 digs, places blocks or executes downloaded commands.
 
 ```text
@@ -79,6 +79,17 @@ back, and saves an acknowledgement in private `relay-name.json` so a reboot can
 finish confirmation. This is a label, not a floating name tag above the turtle.
 Pending requests wait for the updated client to connect; they do not expire.
 Never commit the saved name/acknowledgement files or their `.tmp`/`.bak` variants.
+
+An authenticated dashboard can also request reboot with explicit confirmation.
+Each request targets one runtime startup and expires after two minutes if not
+accepted. The client saves preparation, obtains server acceptance, and commits
+private `relay-reboot.json` before `os.reboot()`. Duplicate delivery cannot replay
+that committed ID. A later runtime startup confirms return; a manual restart
+before acceptance supersedes the old request. This provides an at-most-once
+attempt, not guaranteed exactly-once execution across power loss.
+Keep the saved reboot file and its `.tmp`/`.bak` recovery files private and intact.
+`relay --once` never reboots. Startup must run the relay for automatic return;
+reboot does not download program updates.
 
 The private dashboard can queue one wait/report job at a time, show progress, and
 request cancellation. Queued jobs expire after two minutes if not accepted.
