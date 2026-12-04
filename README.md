@@ -65,7 +65,7 @@ Stop other standalone tracker/controller programs first. For automatic restart
 on a fresh test turtle, create `startup.lua` containing `shell.run("relay.lua")`.
 Do not overwrite existing startup programs. Ctrl+T stops the client.
 
-The client polls every ten seconds plus GPS time and backs off up to two minutes
+The client polls every second plus GPS/HTTPS time and backs off from ten seconds up to two minutes
 on errors. Messages expire server-side after two minutes. An acknowledgement is
 saved in local `relay-ack.json` so a reboot does not lose its ID. Neither config
 nor acknowledgement belongs in Git. `relay --once` performs one exchange for

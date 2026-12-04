@@ -82,7 +82,7 @@ if reboot_state and (not valid_request_id(reboot_state.id) or
     not ({prepared = true, committed = true, confirmed = true})[reboot_state.phase]) then
     error("Invalid relay-reboot.json; inspect saved reboot state", 0)
 end
-local delay = 10
+local delay = 1
 print("Relay: " .. config.device_id .. " (ping + wait/report jobs)")
 print("Name: " .. (os.getComputerLabel() or ("Computer " .. os.getComputerID())))
 print("No movement or arbitrary code execution. Ctrl+T to stop.")
@@ -197,7 +197,7 @@ repeat
     local acknowledge_now = false
     local wait = delay
     if result then
-        delay = 10
+        delay = 1
         wait = delay
         print(os.date("!%H:%M:%S") .. " relay connected")
         local rename = result.rename
@@ -212,8 +212,7 @@ repeat
             acknowledge_now = true
         end
         if result.job_status == "superseded" then print("Previous terminal job superseded by current relay state") end
-        local job_changed = apply_job(result.job)
-        if job_changed then wait = 2 end
+        apply_job(result.job)
         if result.ack_status == "expired" then print("Saved ping acknowledgement expired") end
         local command = result.command
         if command ~= nil and command ~= textutils.json_null then
@@ -271,8 +270,9 @@ repeat
         end
     else
         print("Relay unavailable: " .. tostring(reason))
-        print("Retry in " .. delay .. " seconds")
-        delay = math.min(delay * 2, 120)
+        wait = math.max(10, delay)
+        print("Retry in " .. wait .. " seconds")
+        delay = math.min(wait * 2, 120)
     end
     if not once and not acknowledge_now then wait_with_progress(wait) end
 until once
