@@ -128,12 +128,13 @@ default worlds or inferred headings. Calibration is operator evidence, not proof
 of a Minecraft world/dimension. GPS remains independent telemetry; disagreement
 marks the tracked location uncertain instead of moving it to GPS coordinates.
 
-The first mining executor makes a horizontal 1x1 straight tunnel of length 1-16.
-Start with **empty inventory**, sufficient fuel for the round trip, an equipped
-pickaxe upgrade, and an inventory peripheral **directly below** the calibrated
+The legacy pilot makes a horizontal 1x1 straight tunnel of length 1-16.
+It deposits carried items before departing. Start with sufficient fuel for the
+round trip, an equipped diamond pickaxe and chunk controller, and an inventory peripheral **directly below** the calibrated
 start/home. A sword, scanner and modem are not required for navigation.
 Only a small built-in vanilla stone/soil/ore allowlist may be dug; unknown blocks,
-containers, fluids, protected blocks and unbreakable blocks stop the mission.
+containers, protected blocks and unbreakable blocks stop the mission. Water and
+lava are passed to the movement API without digging; failed movement stops safely.
 The executor starts returning at 128 outbound action attempts, with an absolute
 mission cap of 256. Dig, forward, back and downward unloading attempts count,
 including failed attempts and falling-block retries; this is not a distance limit.
@@ -158,6 +159,65 @@ not facing. Inspect the real turtle and issue a **new calibration** before a new
 movement job. An interrupted/uncommitted action also marks position uncertain.
 Do not delete state to retry a move. Corrupt state raises an explicit error.
 Superseded task IDs remain recorded to prevent replay.
+
+#### Server-managed resource gathering
+
+The same navigation module now advertises `report.mining_protocol = 1`.
+An updated private CMS/relay coordinates preparation, work, return, deposit and
+completion through the separate `mining` response/checkpoint contract. Deploy
+the matching backend before using this capability; publishing runtime files does
+not deploy the Azure Function App or update an enrolled turtle.
+
+The CMS reuses established coordinates/facing and saves an immutable home.
+Choose up to four item IDs, explicit Y levels and delivered quantities, plus an
+approved rectangle extending forward and to the right of the home heading.
+The first release supports the Overworld only, with Y -64 through 319, forward
+extent 1-32 blocks and width 1-16 blocks. The turtle first moves beside the home
+inventory, travels vertically, and systematically searches the selected level
+across both horizontal axes. It does not seek adjoining ore veins or travel
+through portals. Custom item IDs do not authorize digging unknown modded blocks.
+The private catalog's recommendations are installed vanilla worldgen baselines,
+not guaranteed deposits or a comprehensive ATM10 resource map.
+
+Both the diamond pickaxe and `advancedperipherals:chunk_controller` must remain
+equipped. Nonreserved carried items are deposited during preparation, not counted
+as newly gathered resources. Reserved supply slots are preserved and monitored;
+changing one pauses work. No upgrade swapping or automatic junk disposal occurs.
+Full/missing storage retains items and pauses. Partial transfers update delivered
+totals by the actual inventory decrease, never by an assumed successful stack.
+This version explicitly supports inventory stack counts up to 64.
+
+The turtle reports item counts, gathered/carried/delivered quantities, phase,
+action/checkpoint counters and compact route deltas. Azure decides when to return
+and continue. Every successful exchange permits at most one physical action.
+Inventory/budget limits stop outward work while awaiting the CMS return command.
+The route is bounded to 1,024 moves and a work cycle to 16,384 action attempts,
+including turns, digs and transfers; return capacity is reserved before excavation.
+At home, new cycles replay the saved frontier rather than starting over.
+
+Return follows verified route cells, inspecting each destination. Bounded clearing
+of fallen gravel/sand is permitted; containers, unknown solids and other new
+obstructions pause recovery. Water/lava may be traversed only when the Minecraft
+movement API succeeds. The simulator models this behaviour, not fluid physics,
+chunk tickets or actual multiplayer protection.
+
+Only a single selected resource may use Unlimited. It repeats bounded work and
+deposit cycles, but never expands beyond the approved rectangle. Search exhaustion
+returns/deposits and pauses rather than claiming a requested quantity was found.
+Finite completion requires every requested quantity newly delivered to home.
+Cancellation also returns and deposits before acknowledgement.
+
+Startup or a relay gap over 35 seconds pauses the retained mission without
+discarding its home/frontier. Use fresh CMS calibration, then Return or Resume.
+Interrupted movement can be reconciled only against an explicitly confirmed
+before/after position and heading. Interrupted digging/deposit has uncertain item
+accounting and cannot be cleared by coordinate calibration alone: retain the
+journal for manual reconciliation rather than replaying the transfer. Matching
+server/turtle records are not independent GPS evidence. Minecraft and the relay
+must be running; closing the PC dashboard is different from stopping either.
+
+Automated Lua/relay tests cover these paths. Actual ATM10 acceptance of the new
+miner is pending; do not treat simulator success as certification for live use.
 
 Protocol-capable turtles advertise `report.navigation_protocol = 1`, with optional
 `report.location` containing world, dimension, integer position, heading and
@@ -205,7 +265,7 @@ unrelated files. `relay --once` never installs or restarts for updates.
 
 Movement pre-checks run both before queueing and on the turtle before execution.
 Mining requires trusted coordinates, freshly calibrated cardinal facing, an
-equipped diamond pickaxe, empty inventory, a home inventory below and enough fuel.
+equipped diamond pickaxe and chunk controller, a home inventory below and enough fuel.
 The installed upgrades are read without swapping them (CC:Tweaked 1.116+).
 A carried pickaxe is identified but is not treated as equipped; equip it manually
 so the program cannot accidentally remove a chunk controller or passenger upgrade.

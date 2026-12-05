@@ -136,6 +136,7 @@ local function exchange()
         report.location = navigation.report()
         report.preflight_protocol = 1
         report.preflight = navigation.preflight()
+        if navigation.mining_progress then report.mining_protocol = 1 end
     end
     if turtle then
         report.fuel = turtle.getFuelLevel()
@@ -149,6 +150,7 @@ local function exchange()
         headers = {["Authorization"] = "Bearer " .. config.token, ["Content-Type"] = "application/json"},
         body = textutils.serializeJSON({device_id = config.device_id, report = report, ack = saved,
             automation = navigation and navigation.progress() or nil,
+            mining = navigation and navigation.mining_progress and navigation.mining_progress() or nil,
             update = update and update.ack() or nil,
             rename_ack = rename_ack and rename_ack.label == report.label and rename_ack or nil,
             reboot_ack = reboot_state and reboot_state.phase ~= "confirmed" and {
@@ -243,11 +245,13 @@ repeat
         print(os.date("!%H:%M:%S") .. " relay connected")
         local function nonterminal(value)
             return type(value) == "table" and
-                ({queued = true, accepted = true, running = true, returning = true, cancelling = true})[value.state]
+                ({queued = true, accepted = true, running = true, returning = true, cancelling = true,
+                    preparing = true, working = true, unloading = true, at_home = true, paused = true})[value.state]
         end
         if update then
             local busy = nonterminal(job) or nonterminal(result.job) or
                 nonterminal(navigation and navigation.progress()) or nonterminal(result.automation) or
+                nonterminal(navigation and navigation.mining_progress and navigation.mining_progress()) or nonterminal(result.mining) or
                 (reboot_state and reboot_state.phase ~= "confirmed") or
                 (result.reboot ~= nil and result.reboot ~= textutils.json_null) or result.reboot_status == "accepted"
             acknowledge_now = update.apply(result.update, result.update_status, result.server_time_ms, busy) or acknowledge_now
@@ -325,6 +329,7 @@ repeat
                 navigation.invalidate("Offline/restart detected; verify coordinates and recalibrate facing")
             end
             navigation.apply(result.automation, result.server_time_ms, result.automation_status)
+            if navigation.apply_mining then navigation.apply_mining(result.mining, result.server_time_ms) end
         end
     else
         print("Relay unavailable: " .. tostring(reason))

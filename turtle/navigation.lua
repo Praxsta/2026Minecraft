@@ -52,6 +52,543 @@ local function same(a, b)
         a.position.y == b.position.y and a.position.z == b.position.z
 end
 
+local directions = {N = {0, 0, -1}, E = {1, 0, 0}, S = {0, 0, 1},
+    W = {-1, 0, 0}, U = {0, 1, 0}, D = {0, -1, 0}}
+local opposite = {N = "S", S = "N", E = "W", W = "E", U = "D", D = "U"}
+local direction_heading = {N = "north", E = "east", S = "south", W = "west"}
+local heading_order = {north = 0, east = 1, south = 2, west = 3}
+local fluids = {["minecraft:water"] = true, ["minecraft:lava"] = true}
+local mining_terminal = {completed = true, cancelled = true, failed = true}
+local mining_states = {preparing = true, working = true, returning = true, unloading = true,
+    at_home = true, paused = true, completed = true, cancelled = true, failed = true}
+local mining_events = {[""] = true, prepared = true, capacity = true, target_reached = true,
+    cycle_budget = true, arrived = true, deposited = true, search_exhausted = true,
+    blocked = true, verification_required = true}
+local function registry(value)
+    return type(value) == "string" and #value <= 128 and
+        value:match("^[a-z0-9_.%-]+:[a-z0-9_./%-]+$") ~= nil
+end
+local function array(value, maximum)
+    if type(value) ~= "table" or #value > maximum then return false end
+    local count = 0
+    for key in pairs(value) do
+        if not integer(key, 1, #value) then return false end
+        count = count + 1
+    end
+    return count == #value
+end
+local function mining_parameters(value)
+    if type(value) ~= "table" or not array(value.targets, 4) or #value.targets == 0 or
+        type(value.area) ~= "table" or not integer(value.area.forward, 1, 32) or
+        not integer(value.area.width, 1, 16) or not array(value.reserved_slots, 8) then return false end
+    local seen = {}
+    for _, target in ipairs(value.targets) do
+        if type(target) ~= "table" or not registry(target.item) or seen[target.item] or
+            not integer(target.y, -64, 319) or not (integer(target.quantity, 1, 1000000) or
+            (target.quantity == "unlimited" and #value.targets == 1)) then return false end
+        seen[target.item] = true
+    end
+    seen = {}
+    for _, slot in ipairs(value.reserved_slots) do
+        if not integer(slot, 1, 16) or seen[slot] then return false end
+        seen[slot] = true
+    end
+    return true
+end
+local function same_parameters(a, b)
+    if not mining_parameters(a) or not mining_parameters(b) or #a.targets ~= #b.targets or
+        a.area.forward ~= b.area.forward or a.area.width ~= b.area.width or
+        #a.reserved_slots ~= #b.reserved_slots then return false end
+    for index, target in ipairs(a.targets) do
+        local other = b.targets[index]
+        if target.item ~= other.item or target.y ~= other.y or target.quantity ~= other.quantity then return false end
+    end
+    for index, slot in ipairs(a.reserved_slots) do if slot ~= b.reserved_slots[index] then return false end end
+    return true
+end
+local function same_position(a, b)
+    return a and b and a.world_id == b.world_id and a.dimension == b.dimension and
+        a.position.x == b.position.x and a.position.y == b.position.y and a.position.z == b.position.z
+end
+local function route_end(home, route)
+    local result = copy(home)
+    for index = 1, #route do
+        local vector = directions[route:sub(index, index)]
+        for axis, offset in pairs({x = vector[1], y = vector[2], z = vector[3]}) do
+            result.position[axis] = result.position[axis] + offset
+        end
+    end
+    return result
+end
+
+local function managed_mining(s, deps, save)
+    local turtle, peripheral = deps.turtle, deps.peripheral
+    local self, sent, acknowledged_route, acknowledged_revision = {}, nil, "", nil
+    local function invalid() error("Invalid managed mining checkpoint; inspect relay-navigation.json", 0) end
+    local function counts_valid(value, targets)
+        if type(value) ~= "table" then return false end
+        local allowed = {}
+        for _, target in ipairs(targets) do allowed[target.item] = true end
+        for item, count in pairs(value) do
+            if not allowed[item] or not integer(count, 0, 2000000000) then return false end
+        end
+        return true
+    end
+    local m = s.managed
+    if m then
+        if type(m) ~= "table" or not uuid(m.id) or not mining_parameters(m.parameters) or
+            not location(m.home) or m.home.dimension ~= "minecraft:overworld" or
+            not mining_states[m.state] or not mining_events[m.event] or
+            not integer(m.revision, 0, 2000000000) or not integer(m.steps, 0, 2000000000) or
+            not integer(m.cycle_actions, 0, 16384) or not integer(m.target_index, 1, #m.parameters.targets) or
+            not integer(m.cursor, 0, m.parameters.area.forward * m.parameters.area.width) or
+            type(m.route) ~= "string" or #m.route > 1024 or m.route:find("[^NESWUD]") or
+            type(m.frontier) ~= "string" or #m.frontier > 1024 or m.frontier:find("[^NESWUD]") or
+            type(m.detail) ~= "string" or #m.detail > 256 or type(m.prepared) ~= "boolean" or
+            not integer(m.repeated, 0, 8) or type(m.reserved) ~= "table" or
+            not counts_valid(m.gathered, m.parameters.targets) or
+            not counts_valid(m.delivered, m.parameters.targets) or
+            not counts_valid(m.owned, m.parameters.targets) then invalid() end
+        for _, target in ipairs(m.parameters.targets) do
+            if (m.delivered[target.item] or 0) + (m.owned[target.item] or 0) >
+                (m.gathered[target.item] or 0) then invalid() end
+        end
+        local allowed_slots = {}
+        for _, slot in ipairs(m.parameters.reserved_slots) do allowed_slots[tostring(slot)] = true end
+        for slot, item in pairs(m.reserved) do
+            if not allowed_slots[slot] or type(item) ~= "table" or item.slot ~= tonumber(slot) or
+                not registry(item.item) or not integer(item.count, 1, 64) then invalid() end
+        end
+        if not s.location or (s.location.confidence ~= "uncertain" and
+            not same_position(route_end(m.home, m.route), s.location)) then invalid() end
+    end
+    s.managed_history = s.managed_history or {}
+    if not array(s.managed_history, 32) then invalid() end
+    for _, id in ipairs(s.managed_history) do if not uuid(id) then invalid() end end
+    local function flush()
+        m.revision = m.revision + 1
+        if m.revision > 2000000000 then error("Managed mining checkpoint counter exhausted", 0) end
+        save()
+    end
+    local function event(name, detail)
+        m.event, m.detail = name, string.sub(detail, 1, 256)
+        flush()
+    end
+    function self.unfinished() return m and not mining_terminal[m.state] end
+    function self.pause(reason, uncertain)
+        if not self.unfinished() then return end
+        local name = uncertain and "verification_required" or "blocked"
+        if m.state == "paused" and m.event == name and m.detail == reason then return end
+        m.state = "paused"
+        event(name, reason)
+    end
+    local function inventory()
+        local items, counts, occupied, empty = {}, {}, 0, nil
+        local reserved = {}
+        for _, slot in ipairs(m.parameters.reserved_slots) do reserved[slot] = true end
+        for slot = 1, 16 do
+            local item = turtle.getItemDetail(slot)
+            if item then
+                if not registry(item.name) or not integer(item.count, 1, 64) then
+                    error("Unsupported inventory item/count in slot " .. slot, 0)
+                end
+                items[#items + 1] = {slot = slot, item = item.name, count = item.count}
+                occupied = occupied + 1
+                if not reserved[slot] then counts[item.name] = (counts[item.name] or 0) + item.count end
+            elseif not reserved[slot] then empty = empty or slot end
+        end
+        return items, counts, occupied, empty, reserved
+    end
+    function self.progress()
+        if not m then return nil end
+        local items = inventory()
+        local keep = 0
+        while keep < math.min(#acknowledged_route, #m.route) and
+            acknowledged_route:sub(keep + 1, keep + 1) == m.route:sub(keep + 1, keep + 1) do keep = keep + 1 end
+        sent = {revision = m.revision, route = m.route}
+        return {id = m.id, state = m.state, revision = m.revision, steps = m.steps,
+            detail = m.detail, event = m.event, target_index = m.target_index,
+            cycle_actions = m.cycle_actions, inventory = items,
+            gathered = copy(m.gathered), delivered = copy(m.delivered), owned = copy(m.owned),
+            route_update = {base_revision = acknowledged_revision or deps.null,
+                keep = keep, append = m.route:sub(keep + 1)}}
+    end
+    function self.intent_valid(intent)
+        if not m or intent.id ~= m.id or type(intent.action) ~= "string" or not
+            ({forward = true, up = true, down = true, turnLeft = true, turnRight = true,
+                dig = true, digUp = true, digDown = true, dropDown = true})[intent.action] then return false end
+        return location(intent.from) and location(intent.to) and
+            type(intent.route_after) == "string" and #intent.route_after <= 1024 and
+            not intent.route_after:find("[^NESWUD]")
+    end
+    function self.recalibrate(value)
+        if not self.unfinished() then return true end
+        local intent = s.intent
+        if intent and intent.id == m.id then
+            if intent.action:find("^dig") or intent.action == "dropDown" then
+                return false, "Interrupted inventory action; item accounting needs reconciliation, not just coordinates"
+            end
+            if same(value, intent.to) then m.route = intent.route_after
+            elseif not same(value, intent.from) then
+                return false, "Confirmed location does not match either interrupted-action outcome"
+            end
+            m.steps, m.cycle_actions = m.steps + 1, m.cycle_actions + 1
+            s.intent = nil
+        elseif not same_position(route_end(m.home, m.route), value) then
+            return false, "Confirmed coordinates disagree with retained return route; refusing to redefine home"
+        end
+        m.state, m.event, m.detail = "paused", "blocked", "Location verified; choose Return or Resume"
+        m.revision = m.revision + 1
+        return true
+    end
+    local function equipment()
+        local left = turtle.getEquippedLeft and turtle.getEquippedLeft()
+        local right = turtle.getEquippedRight and turtle.getEquippedRight()
+        return left and left.name, right and right.name
+    end
+    local function prerequisites()
+        local left, right = equipment()
+        if left ~= "minecraft:diamond_pickaxe" and right ~= "minecraft:diamond_pickaxe" then
+            self.pause("Equipped diamond pickaxe required"); return false
+        end
+        if left ~= "advancedperipherals:chunk_controller" and right ~= "advancedperipherals:chunk_controller" then
+            self.pause("Equipped chunk controller required"); return false
+        end
+        if not trusted(s.location) or s.intent then
+            self.pause("Verify coordinates and facing before managed mining", true); return false
+        end
+        local fuel = turtle.getFuelLevel()
+        if fuel ~= "unlimited" and (not finite(fuel) or fuel < #m.route + 2) then
+            self.pause("Insufficient fuel for verified return route"); return false
+        end
+        return true
+    end
+    local function chest()
+        if not same(s.location, m.home) then self.pause("Not at verified home; refusing deposit"); return false end
+        local value = peripheral and peripheral.wrap and peripheral.wrap("bottom")
+        local exists = peripheral and peripheral.hasType and peripheral.hasType("bottom", "inventory")
+        if not exists and not (type(value) == "table" and type(value.list) == "function" and
+            type(value.size) == "function" and (type(value.pushItems) == "function" or
+                type(value.pullItems) == "function")) then
+            self.pause("Home inventory below missing; items retained"); return false
+        end
+        return true, value
+    end
+    local function action(name, next_location, next_route, success)
+        if m.cycle_actions >= 16384 or m.steps >= 1999999999 then
+            self.pause("Action budget exhausted; operator recovery required"); return
+        end
+        s.intent = {id = m.id, action = name, from = copy(s.location),
+            to = copy(next_location or s.location), route_after = next_route or m.route}
+        save()
+        local ok, result, reason = pcall(turtle[name])
+        if not ok then
+            s.location.confidence = "uncertain"
+            self.pause("Interrupted physical action; verify outcome before recovery", true)
+            error("Managed mining action outcome uncertain: " .. tostring(result), 0)
+        end
+        m.steps, m.cycle_actions = m.steps + 1, m.cycle_actions + 1
+        if result then
+            if next_location then
+                s.location = next_location
+                s.location.confidence = "tracked"
+            end
+            if next_route then m.route = next_route end
+            success()
+        else
+            m.state, m.event = "paused", "blocked"
+            m.detail = string.sub(name .. " failed: " .. tostring(reason), 1, 256)
+        end
+        s.intent = nil
+        flush()
+    end
+    local function turn_to(heading)
+        if s.location.heading == heading then return false end
+        local delta = (heading_order[heading] - heading_order[s.location.heading]) % 4
+        local name = delta == 3 and "turnLeft" or "turnRight"
+        local next_location = copy(s.location)
+        local number = (heading_order[next_location.heading] + (name == "turnLeft" and -1 or 1)) % 4
+        for candidate, value in pairs(heading_order) do if value == number then next_location.heading = candidate end end
+        action(name, next_location, nil, function() end)
+        return true
+    end
+    local function in_area(p)
+        local f = headings[m.home.heading]
+        local dx, dz = p.x - m.home.position.x, p.z - m.home.position.z
+        local u, v = dx * f[1] + dz * f[2], dx * -f[2] + dz * f[1]
+        if u == 0 and v == 0 then return p.y == m.home.position.y end
+        local low, high = m.home.position.y, m.home.position.y
+        for _, target in ipairs(m.parameters.targets) do low, high = math.min(low, target.y), math.max(high, target.y) end
+        return u >= 1 and u <= m.parameters.area.forward and v >= 0 and v < m.parameters.area.width and
+            p.y >= low and p.y <= high
+    end
+    local function move(direction, mode)
+        if direction_heading[direction] and turn_to(direction_heading[direction]) then return end
+        local vector = directions[direction]
+        local destination = copy(s.location)
+        destination.position.x = destination.position.x + vector[1]
+        destination.position.y = destination.position.y + vector[2]
+        destination.position.z = destination.position.z + vector[3]
+        if not location(destination) or not in_area(destination.position) or
+            destination.position.y < -64 or destination.position.y > 319 then
+            self.pause("Approved excavation or dimension boundary reached"); return
+        end
+        local suffix = direction == "U" and "Up" or direction == "D" and "Down" or ""
+        local name = direction == "U" and "up" or direction == "D" and "down" or "forward"
+        local found, block = turtle["inspect" .. suffix]()
+        if found and (type(block) ~= "table" or not registry(block.name)) then
+            self.pause("Cannot verify destination block"); return
+        end
+        if not found and block ~= "No block to inspect" then self.pause("Cannot verify destination"); return end
+        if found and not fluids[block.name] then
+            local recoverable = block.name == "minecraft:gravel" or block.name == "minecraft:sand"
+            if not safe[block.name] or (mode ~= "excavate" and not recoverable) then
+                self.pause("Unsafe/unknown route obstruction: " .. tostring(block.name)); return
+            end
+            if m.repeated >= 8 then self.pause("Repeated obstruction replenishment; recovery required"); return end
+            local _, before, _, empty = inventory()
+            if not empty then
+                if mode == "excavate" then event("capacity", "Inventory capacity reached; awaiting CMS return")
+                else self.pause("No capacity to clear return obstruction; items retained") end
+                return
+            end
+            turtle.select(empty)
+            action("dig" .. suffix, nil, nil, function()
+                local _, after = inventory()
+                for _, target in ipairs(m.parameters.targets) do
+                    local gained = (after[target.item] or 0) - (before[target.item] or 0)
+                    if gained > 0 then
+                        m.gathered[target.item] = (m.gathered[target.item] or 0) + gained
+                        m.owned[target.item] = (m.owned[target.item] or 0) + gained
+                    elseif gained < 0 then
+                        m.state, m.event, m.detail = "paused", "verification_required", "Inventory changed unexpectedly while digging"
+                    end
+                end
+                m.repeated = m.repeated + 1
+            end)
+            return
+        end
+        local next_route = mode == "return" and m.route:sub(1, -2) or m.route .. direction
+        if #next_route > 1024 then event("cycle_budget", "Route budget reached; awaiting CMS return"); return end
+        action(name, destination, next_route, function()
+            m.repeated = 0
+            if mode == "excavate" then m.frontier = m.route end
+        end)
+    end
+    local function waypoint(index)
+        local row, column = math.floor(index / m.parameters.area.forward), index % m.parameters.area.forward
+        local u = row % 2 == 0 and column + 1 or m.parameters.area.forward - column
+        local f = headings[m.home.heading]
+        return {x = m.home.position.x + f[1] * u - f[2] * row,
+            y = m.parameters.targets[m.target_index].y,
+            z = m.home.position.z + f[2] * u + f[1] * row}
+    end
+    local function deposit(preparing)
+        if turn_to(m.home.heading) then return end
+        if not chest() then return end
+        local items, counts, _, _, reserved = inventory()
+        for item, count in pairs(m.owned) do
+            if count > (counts[item] or 0) then self.pause("Gathered items missing; accounting reconciliation required", true); return end
+        end
+        for _, item in ipairs(items) do
+            if not reserved[item.slot] then
+                turtle.select(item.slot)
+                if not chest() then return end
+                local before = turtle.getItemCount(item.slot)
+                action("dropDown", nil, nil, function()
+                    local moved = before - turtle.getItemCount(item.slot)
+                    if moved <= 0 then
+                        m.state, m.event, m.detail = "paused", "blocked", "Home inventory full; items retained"
+                    elseif not preparing then
+                        local delivered = math.min(m.owned[item.item] or 0, moved)
+                        if delivered > 0 then
+                            m.owned[item.item] = m.owned[item.item] - delivered
+                            m.delivered[item.item] = (m.delivered[item.item] or 0) + delivered
+                        end
+                    end
+                end)
+                return
+            end
+        end
+        if preparing then
+            local _, storage = chest()
+            if storage and storage.list and storage.size then
+                local stored, free = storage.list(), false
+                for slot = 1, storage.size() do
+                    local item = stored[slot]
+                    if not item then free = true; break end
+                    for _, target in ipairs(m.parameters.targets) do
+                        if item.name == target.item and item.count < 64 then free = true end
+                    end
+                end
+                if not free then self.pause("Home inventory full; make storage space before departure"); return end
+            end
+            m.prepared = true
+            event("prepared", "Prepared at home; awaiting CMS work")
+        else
+            m.state = "at_home"
+            event("deposited", "Home, deposited; awaiting CMS decision")
+        end
+    end
+    function self.apply(remote, server_time)
+        if remote == nil or remote == deps.null then
+            if self.unfinished() then self.pause("CMS mission missing; retained checkpoint requires recovery") end
+            return
+        end
+        if type(remote) ~= "table" or not uuid(remote.id) or not mining_parameters(remote.parameters) or
+            not location(remote.home) or remote.home.dimension ~= "minecraft:overworld" or
+            not integer(remote.home.position.y, -64, 319) or
+            not integer(remote.target_index, 1, #remote.parameters.targets) or
+            not integer(remote.ack_revision, 0, 2000000000) or not finite(remote.expires_at_ms) or
+            not finite(server_time) or not
+            ({queued = true, running = true, returning = true, cancelling = true, paused = true,
+                completed = true, cancelled = true, failed = true, expired = true})[remote.state] or
+            not ({prepare = true, work = true, ["return"] = true, deposit = true, pause = true,
+                complete = true, cancelled = true})[remote.command] then
+            error("Invalid managed mining response; refusing movement", 0)
+        end
+        if not m or m.id ~= remote.id then
+            for _, id in ipairs(s.managed_history) do if id == remote.id then return end end
+            if remote.state ~= "queued" or remote.expires_at_ms <= server_time then return end
+            if self.unfinished() then self.pause("CMS replaced unfinished mission; refusing movement"); return end
+            if not trusted(s.location) or s.intent or not same(s.location, remote.home) then
+                error("Managed mining requires current trusted home coordinates/facing", 0)
+            end
+            if m then
+                s.managed_history[#s.managed_history + 1] = m.id
+                if #s.managed_history > 32 then table.remove(s.managed_history, 1) end
+            end
+            m = {id = remote.id, parameters = copy(remote.parameters), home = copy(remote.home),
+                state = "preparing", event = "", detail = "Preparing at home", revision = 0,
+                steps = 0, cycle_actions = 0, target_index = 1, cursor = 0, route = "", frontier = "",
+                gathered = {}, delivered = {}, owned = {}, reserved = {}, prepared = false, repeated = 0}
+            s.managed = m
+            for _, target in ipairs(m.parameters.targets) do
+                m.gathered[target.item], m.delivered[target.item], m.owned[target.item] = 0, 0, 0
+            end
+            local items, _, _, _, reserved = inventory()
+            for _, item in ipairs(items) do if reserved[item.slot] then m.reserved[tostring(item.slot)] = copy(item) end end
+            acknowledged_route, acknowledged_revision = "", nil
+            flush()
+            return
+        end
+        if mining_terminal[m.state] then return end
+        if not same_parameters(m.parameters, remote.parameters) or not same(m.home, remote.home) then
+            self.pause("CMS mission parameters/home changed; refusing movement"); return
+        end
+        if remote.ack_revision < m.revision then return end
+        if remote.ack_revision > m.revision then self.pause("CMS checkpoint ahead of turtle; reconciliation required", true); return end
+        if sent and sent.revision == remote.ack_revision then
+            acknowledged_route, acknowledged_revision = sent.route, sent.revision
+        end
+        local permitted = (remote.command == "pause") or
+            ((remote.command == "prepare" or remote.command == "work") and
+                (remote.state == "queued" or remote.state == "running")) or
+            ((remote.command == "return" or remote.command == "deposit") and
+                (remote.state == "returning" or remote.state == "cancelling")) or
+            (remote.command == "complete" and remote.state == "completed") or
+            (remote.command == "cancelled" and remote.state == "cancelled")
+        if not permitted then self.pause("CMS state does not authorize the requested mining action"); return end
+        if remote.command == "pause" then
+            if m.state ~= "paused" then
+                m.state, m.event = "paused", ""
+                m.detail = "CMS paused mission; choose Return or Resume"
+                flush()
+            end
+            return
+        end
+        if not prerequisites() then return end
+        local items, _, _, _, reserved = inventory()
+        local current_reserved = {}
+        for _, item in ipairs(items) do if reserved[item.slot] then current_reserved[tostring(item.slot)] = item end end
+        for _, slot in ipairs(m.parameters.reserved_slots) do
+            local before, now = m.reserved[tostring(slot)], current_reserved[tostring(slot)]
+            if (before == nil) ~= (now == nil) or (before and (before.item ~= now.item or before.count ~= now.count)) then
+                self.pause("Reserved supply slot changed; verify inventory before continuing", true); return
+            end
+        end
+        if remote.command == "complete" or remote.command == "cancelled" then
+            if #m.route ~= 0 or not same(s.location, m.home) or m.event ~= "deposited" then
+                self.pause("CMS completion requires verified home and completed deposit"); return
+            end
+            if remote.command == "complete" then
+                for _, target in ipairs(m.parameters.targets) do
+                    if target.quantity == "unlimited" or (m.delivered[target.item] or 0) < target.quantity then
+                        self.pause("Requested delivered quantities not satisfied"); return
+                    end
+                end
+            end
+            m.state, m.event, m.detail = remote.command == "complete" and "completed" or "cancelled", "", "Home, deposited"
+            flush()
+            return
+        end
+        if remote.command == "prepare" or not m.prepared then
+            if #m.route ~= 0 then self.pause("Preparation requires verified home"); return end
+            if m.state ~= "preparing" then m.state, m.event = "preparing", ""; flush(); return end
+            if m.event ~= "prepared" then deposit(true) end
+            return
+        end
+        if remote.command == "return" then
+            if m.state ~= "returning" then
+                if m.state == "working" then m.frontier = m.route end
+                m.state, m.event = "returning", ""
+                flush()
+                return
+            end
+            if #m.route > 0 then move(opposite[m.route:sub(-1)], "return")
+            elseif turn_to(m.home.heading) then return
+            elseif m.event ~= "arrived" then event("arrived", "At home; awaiting CMS deposit") end
+            return
+        end
+        if remote.command == "deposit" then
+            if #m.route ~= 0 then self.pause("Deposit requested away from home"); return end
+            if m.state ~= "unloading" then m.state, m.event = "unloading", ""; flush(); return end
+            deposit(false)
+            return
+        end
+        if remote.target_index ~= m.target_index then
+            if #m.route ~= 0 or not same(s.location, m.home) then self.pause("Resource change requires home"); return end
+            m.target_index, m.cursor, m.frontier = remote.target_index, 0, ""
+        end
+        if m.state ~= "working" then
+            if m.state == "at_home" then m.cycle_actions = 0 end
+            m.state, m.event, m.repeated = "working", "", 0
+            flush()
+            return
+        end
+        if m.event ~= "" then return end
+        local _, counts, occupied, empty = inventory()
+        local target = m.parameters.targets[m.target_index]
+        if target.quantity ~= "unlimited" and (m.delivered[target.item] or 0) + (m.owned[target.item] or 0) >= target.quantity then
+            event("target_reached", "Requested items carried; awaiting CMS return"); return
+        end
+        if not empty or occupied >= 14 then event("capacity", "Inventory capacity reached; awaiting CMS return"); return end
+        if m.cycle_actions + (#m.route + 1) * 12 + 64 >= 16384 then
+            event("cycle_budget", "Return budget reserved; awaiting CMS return"); return
+        end
+        if #m.route < #m.frontier then
+            if m.frontier:sub(1, #m.route) ~= m.route then self.pause("Frontier route disagrees with current route"); return end
+            move(m.frontier:sub(#m.route + 1, #m.route + 1), "resume")
+            return
+        end
+        if m.cursor >= m.parameters.area.forward * m.parameters.area.width then
+            event("search_exhausted", "Approved search area exhausted; awaiting CMS return"); return
+        end
+        local destination, p = waypoint(m.cursor), s.location.position
+        if p.x == destination.x and p.y == destination.y and p.z == destination.z then
+            m.cursor = m.cursor + 1
+            flush()
+            return
+        end
+        local direction
+        if p.x ~= destination.x then direction = p.x < destination.x and "E" or "W"
+        elseif p.z ~= destination.z then direction = p.z < destination.z and "S" or "N"
+        else direction = p.y < destination.y and "U" or "D" end
+        move(direction, "excavate")
+    end
+    return self
+end
+
 function M.new(deps)
     local turtle, peripheral = deps.turtle, deps.peripheral
     local filename = "relay-navigation.json"
@@ -74,7 +611,7 @@ function M.new(deps)
                 not integer(m.outbound, m.distance, m.parameters.length) or
                 not integer(m.actions, 0, 256) or
                 m.actions ~= m.steps or m.steps < 2 * m.outbound - m.distance or
-                not ({outbound = true, returning = true, unloading = true})[m.phase] or
+                not ({preparing = true, outbound = true, returning = true, unloading = true})[m.phase] or
                 (m.cancel ~= nil and type(m.cancel) ~= "boolean") then invalid() end
             if not s.location then invalid() end
             -- The straight route is stored as distance from home; heading never changes.
@@ -82,15 +619,17 @@ function M.new(deps)
             local vector = headings[expected.heading]
             expected.position.x = expected.position.x + vector[1] * m.distance
             expected.position.z = expected.position.z + vector[2] * m.distance
-            if s.location.confidence ~= "uncertain" and not same(expected, s.location) then invalid() end
+            if (not s.managed or active[m.state]) and s.location.confidence ~= "uncertain" and
+                not same(expected, s.location) then invalid() end
         elseif m.kind == "mine" and m.state ~= "blocked" and m.state ~= "failed" then
             invalid()
         elseif m.kind == "calibrate" and (active[m.state] or not s.location or
-            not same(m.parameters, s.location)) then
+            (not s.managed and not same(m.parameters, s.location))) then
             invalid()
         end
     end
     local function save() deps.save(filename, s) end
+    local managed = managed_mining(s, deps, save)
     local function stop(detail)
         if s.mission then
             s.mission.state, s.mission.detail = "blocked", string.sub(detail, 1, 256)
@@ -98,16 +637,19 @@ function M.new(deps)
         save()
     end
     if s.intent ~= nil then
-        if type(s.intent) ~= "table" or not m or not uuid(s.intent.id) or
-            not ({forward = true, back = true, dig = true, dropDown = true})[s.intent.action] then invalid() end
+        local managed_intent = type(s.intent) == "table" and managed.intent_valid(s.intent)
+        if not managed_intent and (type(s.intent) ~= "table" or not m or not uuid(s.intent.id) or
+            not ({forward = true, back = true, dig = true, dropDown = true})[s.intent.action]) then invalid() end
         if s.location then s.location.confidence = "uncertain" end
-        stop("Interrupted action; position/inventory uncertain. Operator calibration required")
+        if managed_intent then managed.pause("Interrupted action; verify position/inventory before recovery", true)
+        else stop("Interrupted action; position/inventory uncertain. Operator calibration required") end
     end
     local self = {}
     function self.invalidate(reason)
         if s.location then
             local changed = s.location.confidence ~= "uncertain" or s.safety_reason ~= reason
             s.location.confidence, s.safety_reason = "uncertain", reason
+            managed.pause(reason, true)
             if s.mission and active[s.mission.state] then stop(reason)
             elseif changed then save() end
         end
@@ -120,6 +662,9 @@ function M.new(deps)
         local task = s.mission
         if task then return {id = task.id, state = task.state, steps = task.steps, detail = task.detail} end
     end
+    self.mining_progress = managed.progress
+    self.apply_mining = managed.apply
+    self.mining_unfinished = managed.unfinished
     function self.observe_gps(x, y, z)
         if x ~= nil and trusted(s.location) then
             local p = s.location.position
@@ -169,7 +714,10 @@ function M.new(deps)
             end
             reasons[#reasons + 1] = detail
         end
-        if inventory() ~= 0 then reasons[#reasons + 1] = "Inventory must be empty before mining" end
+        if equipped.left ~= "advancedperipherals:chunk_controller" and
+            equipped.right ~= "advancedperipherals:chunk_controller" then
+            reasons[#reasons + 1] = "Equipped chunk controller required"
+        end
         if not chest() then reasons[#reasons + 1] = "Inventory peripheral required directly below home" end
         local fuel = turtle.getFuelLevel()
         if fuel ~= "unlimited" and (not finite(fuel) or fuel < 2 * (length or 1)) then
@@ -206,6 +754,25 @@ function M.new(deps)
         local task = s.mission
         if not active[task.state] then return end
         if not trusted(s.location) or s.intent then stop("Location uncertain; calibration required"); return end
+        local equipped = equipment()
+        if equipped.left ~= "advancedperipherals:chunk_controller" and
+            equipped.right ~= "advancedperipherals:chunk_controller" then
+            stop("Required chunk controller is no longer equipped"); return
+        end
+        if task.phase == "preparing" then
+            if not same(s.location, task.home) or not chest() then stop("Home inventory below missing; items retained"); return end
+            local _, slot = inventory()
+            if slot then
+                turtle.select(slot)
+                local before = turtle.getItemCount(slot)
+                action("dropDown", function()
+                    if turtle.getItemCount(slot) >= before then stop("Home inventory full; items retained") end
+                end)
+                return
+            end
+            task.phase = "outbound"
+            save()
+        end
         if task.phase == "outbound" then
             local equipped = equipment()
             if equipped.left ~= "minecraft:diamond_pickaxe" and equipped.right ~= "minecraft:diamond_pickaxe" then
@@ -216,7 +783,7 @@ function M.new(deps)
             elseif task.distance == task.parameters.length then returning("Requested tunnel length reached")
             else
                 local found, block = turtle.inspect()
-                if found then
+                if found and not (type(block) == "table" and fluids[block.name]) then
                     if type(block) ~= "table" or not safe[block.name] then
                         stop("Unsafe/unknown block: " .. tostring(type(block) == "table" and block.name or block))
                         return
@@ -224,7 +791,7 @@ function M.new(deps)
                     action("dig", function() end)
                 else
                     -- Refuse inspection errors rather than interpreting them as air.
-                    if block ~= "No block to inspect" then stop("Cannot verify block ahead"); return end
+                    if not found and block ~= "No block to inspect" then stop("Cannot verify block ahead"); return end
                     local next_location = copy(s.location)
                     local v = headings[next_location.heading]
                     next_location.position.x = next_location.position.x + v[1]
@@ -301,6 +868,8 @@ function M.new(deps)
                 state = "running", steps = 0, detail = ""}
             s.mission = task
             if task.kind == "calibrate" then
+                local ok, reason = managed.recalibrate(task.parameters)
+                if not ok then stop(reason); return end
                 s.location = copy(task.parameters)
                 s.location.confidence = "manual"
                 s.safety_reason = nil
@@ -309,9 +878,10 @@ function M.new(deps)
                 save()
                 return
             end
+            if managed.unfinished() then stop("Managed mining mission unfinished; use its Return or Resume controls"); return end
             if not trusted(s.location) or s.intent then stop("Manual calibration required"); return end
             task.home, task.distance, task.outbound, task.actions = copy(s.location), 0, 0, 0
-            task.phase = "outbound"
+            task.phase = inventory() > 0 and "preparing" or "outbound"
             task.detail = "Mining tunnel 0/" .. task.parameters.length
             local checks = self.preflight(task.parameters.length)
             if not checks.mine.ready then stop(checks.mine.detail); return end
