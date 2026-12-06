@@ -195,6 +195,13 @@ action/checkpoint counters and compact route deltas. Azure decides when to retur
 and continue. Legacy clients permit at most one physical action per exchange.
 Capability-negotiated managed Work/Return use the shared bounded executor below;
 preparation/deposit remain single-action.
+Work/Return consolidate compatible stacks before capacity decisions or further
+drilling. Compatibility uses item name and CC:Tweaked's basic `nbt` fingerprint;
+actual `getItemSpace` limits are respected. Reserved slots are never transfer
+sources or destinations. Each transfer is one journalled, leased action with
+measured source/destination changes and conserved item totals; it does not count
+as gathering or delivery. Interrupted transfers require inventory reconciliation,
+not coordinate-only calibration. Return action reserves include consolidation.
 Inventory/budget limits stop outward work while awaiting the CMS return command.
 The route is bounded to 1,024 moves and a work cycle to 16,384 action attempts,
 including turns, digs and transfers; return capacity is reserved before excavation.

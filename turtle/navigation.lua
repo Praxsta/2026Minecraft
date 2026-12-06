@@ -264,20 +264,22 @@ local function managed_mining(s, deps, save)
     end
     local function inventory()
         local items, counts, occupied, empty = {}, {}, 0, nil
-        local reserved = {}
+        local reserved, fingerprints = {}, {}
         for _, slot in ipairs(m.parameters.reserved_slots) do reserved[slot] = true end
         for slot = 1, 16 do
             local item = turtle.getItemDetail(slot)
             if item then
-                if not registry(item.name) or not integer(item.count, 1, 64) then
+                if not registry(item.name) or not integer(item.count, 1, 64) or
+                    (item.nbt ~= nil and type(item.nbt) ~= "string") then
                     error("Unsupported inventory item/count in slot " .. slot, 0)
                 end
                 items[#items + 1] = {slot = slot, item = item.name, count = item.count}
+                fingerprints[slot] = item.nbt
                 occupied = occupied + 1
                 if not reserved[slot] then counts[item.name] = (counts[item.name] or 0) + item.count end
             elseif not reserved[slot] then empty = empty or slot end
         end
-        return items, counts, occupied, empty, reserved
+        return items, counts, occupied, empty, reserved, fingerprints
     end
     function self.progress()
         if not m then return nil end
@@ -312,7 +314,15 @@ local function managed_mining(s, deps, save)
     function self.intent_valid(intent)
         if not m or intent.id ~= m.id or type(intent.action) ~= "string" or not
             ({forward = true, up = true, down = true, turnLeft = true, turnRight = true,
-                dig = true, digUp = true, digDown = true, dropDown = true})[intent.action] then return false end
+                dig = true, digUp = true, digDown = true, dropDown = true, transferTo = true})[intent.action] then return false end
+        if intent.action == "transferTo" then
+            if not integer(intent.source_slot, 1, 16) or not array(intent.arguments, 2) or
+                #intent.arguments ~= 2 or not integer(intent.arguments[1], 1, 16) or
+                not integer(intent.arguments[2], 1, 64) or intent.source_slot == intent.arguments[1] then return false end
+            for _, slot in ipairs(m.parameters.reserved_slots) do
+                if slot == intent.source_slot or slot == intent.arguments[1] then return false end
+            end
+        end
         return location(intent.from) and location(intent.to) and
             type(intent.route_after) == "string" and #intent.route_after <= 1024 and
             not intent.route_after:find("[^NESWUD]")
@@ -321,7 +331,7 @@ local function managed_mining(s, deps, save)
         if not self.unfinished() then return true end
         local intent = s.intent
         if intent and intent.id == m.id then
-            if intent.action:find("^dig") or intent.action == "dropDown" then
+            if intent.action:find("^dig") or intent.action == "dropDown" or intent.action == "transferTo" then
                 return false, "Interrupted inventory action; item accounting needs reconciliation, not just coordinates"
             end
             if same(value, intent.to) then m.route = intent.route_after
@@ -370,7 +380,7 @@ local function managed_mining(s, deps, save)
         end
         return true, value
     end
-    local function action(name, next_location, next_route, success, obstruction)
+    local function action(name, next_location, next_route, success, obstruction, arguments)
         if m.cycle_actions >= 16384 or m.steps >= 1999999999 then
             self.pause("Action budget exhausted; operator recovery required"); return
         end
@@ -379,6 +389,9 @@ local function managed_mining(s, deps, save)
         if leased and not deps.execution.ready(active_remote, m.steps) then return end
         s.intent = {id = m.id, action = name, from = copy(s.location),
             to = copy(next_location or s.location), route_after = next_route or m.route}
+        if arguments then
+            s.intent.source_slot, s.intent.arguments = turtle.getSelectedSlot(), copy(arguments)
+        end
         save()
         local lease_id = leased and deps.execution.take(active_remote, m.steps) or nil
         if leased and not lease_id then
@@ -387,7 +400,7 @@ local function managed_mining(s, deps, save)
             return
         end
         m.execution_lease_id = lease_id
-        local ok, result, reason = pcall(turtle[name])
+        local ok, result, reason = pcall(turtle[name], table.unpack(arguments or {}))
         if not ok then
             s.location.confidence = "uncertain"
             self.pause("Interrupted physical action; verify outcome before recovery", true)
@@ -409,6 +422,44 @@ local function managed_mining(s, deps, save)
         s.intent = nil
         flush()
         if m.state == "paused" and deps.execution then deps.execution.stop() end
+    end
+    local function compact_inventory()
+        local items, before, _, _, reserved, fingerprints = inventory()
+        for _, destination in ipairs(items) do
+            if not reserved[destination.slot] then
+                local space = turtle.getItemSpace(destination.slot)
+                if not integer(space, 0, 64) then error("Unsupported inventory stack space", 0) end
+                if space > 0 then
+                    for _, source in ipairs(items) do
+                        if source.slot > destination.slot and not reserved[source.slot] and
+                            source.item == destination.item and
+                            fingerprints[source.slot] == fingerprints[destination.slot] then
+                            turtle.select(source.slot)
+                            local count = math.min(space, source.count)
+                            action("transferTo", nil, nil, function()
+                                local _, after = inventory()
+                                local moved = source.count - turtle.getItemCount(source.slot)
+                                local received = turtle.getItemCount(destination.slot) - destination.count
+                                local valid = moved > 0 and moved == received and moved <= count
+                                for item, value in pairs(before) do
+                                    if (after[item] or 0) ~= value then valid = false end
+                                end
+                                for item, value in pairs(after) do
+                                    if (before[item] or 0) ~= value then valid = false end
+                                end
+                                if not valid then
+                                    m.state, m.event, m.detail = "paused", "verification_required",
+                                        "Inventory transfer outcome inconsistent; reconcile items before recovery"
+                                end
+                            end, "slots " .. source.slot .. " to " .. destination.slot,
+                                {destination.slot, count})
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+        return false
     end
     local function turn_to(heading)
         if s.location.heading == heading then return false end
@@ -652,6 +703,8 @@ local function managed_mining(s, deps, save)
             if m.event ~= "prepared" then deposit(true) end
             return
         end
+        if m.event == "" and ((remote.command == "work" and m.state == "working") or
+            (remote.command == "return" and m.state == "returning")) and compact_inventory() then return end
         if remote.command == "return" then
             if m.state ~= "returning" then
                 if m.state == "working" then m.frontier = m.route end
@@ -687,7 +740,7 @@ local function managed_mining(s, deps, save)
             event("target_reached", "Requested items carried; awaiting CMS return"); return
         end
         if not empty or occupied >= 14 then event("capacity", "Inventory capacity reached; awaiting CMS return"); return end
-        if m.cycle_actions + (#m.route + 1) * 12 + 64 >= 16384 then
+        if m.cycle_actions + (#m.route + 1) * 20 + 64 >= 16384 then
             event("cycle_budget", "Return budget reserved; awaiting CMS return"); return
         end
         if #m.route < #m.frontier then
