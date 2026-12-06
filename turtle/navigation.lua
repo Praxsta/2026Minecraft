@@ -43,6 +43,7 @@ function M.execution(deps)
         return table.unpack(values, 1, values.n)
     end
     function self.receive(remote, started, server_time)
+        local previous_lease = lease
         self.stop()
         control = nil
         if type(remote) ~= "table" or remote.execution_protocol == nil then return end
@@ -64,7 +65,17 @@ function M.execution(deps)
             grant.id ~= string.format("%s:%.0f:%.0f", remote.id, remote.directive_revision, remote.ack_revision) or
             not integer(grant.max_actions, 1, 4) or not integer(grant.duration_ms, 1, 2000) or
             not finite(grant.expires_at_ms) then error("Invalid execution lease; refusing work", 0) end
-        if repeated then return end
+        if repeated then
+            if previous_lease then
+                local previous = previous_lease.remote.execution_lease
+                if remote.ack_steps ~= previous_lease.base_steps or grant.max_actions ~= previous.max_actions or
+                    grant.duration_ms ~= previous.duration_ms or grant.expires_at_ms ~= previous.expires_at_ms then
+                    error("Conflicting execution lease replay; refusing work", 0)
+                end
+                previous_lease.remote, lease = control, previous_lease
+            end
+            return
+        end
         lease = {remote = control, id = grant.id, base_steps = remote.ack_steps,
             max_actions = grant.max_actions, used = 0,
             deadline = started + math.min(grant.duration_ms, math.max(0, grant.expires_at_ms - server_time))}

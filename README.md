@@ -296,7 +296,12 @@ or unable to advance. Never catch an uncertain outcome and continue a batch.
 
 UTC expiry is anchored to request start: response latency consumes authorization
 time. Duplicate grants do not replenish actions; post-snapshot actions count
-against renewal's `ack_steps`. Leases are never restored from disk. Report/status
+against renewal's `ack_steps`. An unused duplicate retains only its original
+remaining actions/deadline; it cannot revive a stopped worker.
+Expired grants receive a new directive identity, without changing the requested
+command or clearing cancellation, so an unchanged checkpoint cannot stall forever.
+Bounded issuance histories retain the accepted checkpoint's directive/lease.
+Leases are never restored from disk. Report/status
 reads must not replace an in-flight snapshot's acknowledgement identity.
 
 Cancel/Return stops outward execution at the next physical boundary, not after a
