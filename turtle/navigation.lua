@@ -357,7 +357,9 @@ local function managed_mining(s, deps, save)
         if not found and block ~= "No block to inspect" then self.pause("Cannot verify destination"); return end
         if found and not fluids[block.name] then
             local recoverable = block.name == "minecraft:gravel" or block.name == "minecraft:sand"
-            if not safe[block.name] or (mode ~= "excavate" and not recoverable) then
+            local leaves = block.name:match("_leaves$") and type(block.tags) == "table" and
+                block.tags["minecraft:leaves"] == true
+            if not (safe[block.name] or leaves) or (mode ~= "excavate" and not recoverable) then
                 self.pause("Unsafe/unknown route obstruction: " .. tostring(block.name)); return
             end
             if m.repeated >= 8 then self.pause("Repeated obstruction replenishment; recovery required"); return end

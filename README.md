@@ -198,8 +198,11 @@ The route is bounded to 1,024 moves and a work cycle to 16,384 action attempts,
 including turns, digs and transfers; return capacity is reserved before excavation.
 At home, new cycles replay the saved frontier rather than starting over.
 
+Leaf blocks named `*_leaves` and tagged `minecraft:leaves` may be cleared only
+during excavation inside the approved area, including modded leaves. Untagged
+lookalikes remain blocked; the straight-tunnel legacy miner is unchanged.
 Return follows verified route cells, inspecting each destination. Bounded clearing
-of fallen gravel/sand is permitted; containers, unknown solids and other new
+of fallen gravel/sand is permitted; leaves, containers, unknown solids and other new
 obstructions pause recovery. Water/lava may be traversed only when the Minecraft
 movement API succeeds. The simulator models this behaviour, not fluid physics,
 chunk tickets or actual multiplayer protection.
