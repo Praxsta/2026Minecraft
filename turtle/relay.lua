@@ -143,7 +143,10 @@ local function snapshot()
         report.location = navigation.report()
         report.preflight_protocol = 1
         report.preflight = navigation.preflight()
-        if navigation.mining_progress then report.mining_protocol = 1 end
+        if navigation.mining_progress then
+            report.mining_protocol = 1
+            report.mining_search_protocol = 1
+        end
     end
     if turtle then
         report.fuel = turtle.getFuelLevel()

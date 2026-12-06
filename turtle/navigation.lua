@@ -143,9 +143,9 @@ local opposite = {N = "S", S = "N", E = "W", W = "E", U = "D", D = "U"}
 local direction_heading = {N = "north", E = "east", S = "south", W = "west"}
 local heading_order = {north = 0, east = 1, south = 2, west = 3}
 local fluids = {["minecraft:water"] = true, ["minecraft:lava"] = true}
-local mining_terminal = {completed = true, cancelled = true, failed = true}
+local mining_terminal = {completed = true, partial = true, cancelled = true, failed = true}
 local mining_states = {preparing = true, working = true, returning = true, unloading = true,
-    at_home = true, paused = true, completed = true, cancelled = true, failed = true}
+    at_home = true, paused = true, completed = true, partial = true, cancelled = true, failed = true}
 local mining_events = {[""] = true, prepared = true, capacity = true, target_reached = true,
     cycle_budget = true, arrived = true, deposited = true, search_exhausted = true,
     blocked = true, verification_required = true}
@@ -163,7 +163,8 @@ local function array(value, maximum)
     return count == #value
 end
 local function mining_parameters(value)
-    if type(value) ~= "table" or not array(value.targets, 4) or #value.targets == 0 or
+    if type(value) ~= "table" or (value.search_mode ~= nil and value.search_mode ~= "coverage") or
+        not array(value.targets, value.search_mode == "coverage" and 8 or 4) or #value.targets == 0 or
         type(value.area) ~= "table" or not integer(value.area.forward, 1, 32) or
         not integer(value.area.width, 1, 16) or not array(value.reserved_slots, 8) then return false end
     local seen = {}
@@ -181,7 +182,7 @@ local function mining_parameters(value)
     return true
 end
 local function same_parameters(a, b)
-    if not mining_parameters(a) or not mining_parameters(b) or #a.targets ~= #b.targets or
+    if not mining_parameters(a) or not mining_parameters(b) or a.search_mode ~= b.search_mode or #a.targets ~= #b.targets or
         a.area.forward ~= b.area.forward or a.area.width ~= b.area.width or
         #a.reserved_slots ~= #b.reserved_slots then return false end
     for index, target in ipairs(a.targets) do
@@ -189,6 +190,33 @@ local function same_parameters(a, b)
         if target.item ~= other.item or target.y ~= other.y or target.quantity ~= other.quantity then return false end
     end
     for index, slot in ipairs(a.reserved_slots) do if slot ~= b.reserved_slots[index] then return false end end
+    return true
+end
+local function search_valid(parameters, value)
+    if parameters.search_mode ~= "coverage" then return value == nil end
+    if type(value) ~= "table" or not integer(value.revision, 1, 8) or
+        not integer(value.y, -64, 319) or not array(value.targets, 8) or #value.targets == 0 or
+        not array(value.covered, parameters.area.forward * parameters.area.width) then return false end
+    local seen = {}
+    for _, index in ipairs(value.targets) do
+        if not integer(index, 1, #parameters.targets) or seen[index] or
+            parameters.targets[index].y ~= value.y then return false end
+        seen[index] = true
+    end
+    for index, target in ipairs(parameters.targets) do
+        if (target.y == value.y) ~= (seen[index] == true) then return false end
+    end
+    seen = {}
+    for _, index in ipairs(value.covered) do
+        if not integer(index, 0, parameters.area.forward * parameters.area.width - 1) or seen[index] then return false end
+        seen[index] = true
+    end
+    return true
+end
+local function same_search(a, b)
+    if a.revision ~= b.revision or a.y ~= b.y or #a.targets ~= #b.targets or #a.covered ~= #b.covered then return false end
+    for index, value in ipairs(a.targets) do if value ~= b.targets[index] then return false end end
+    for index, value in ipairs(a.covered) do if value ~= b.covered[index] then return false end end
     return true
 end
 local function same_position(a, b)
@@ -223,6 +251,7 @@ local function managed_mining(s, deps, save)
     local m = s.managed
     if m then
         if type(m) ~= "table" or not uuid(m.id) or not mining_parameters(m.parameters) or
+            not search_valid(m.parameters, m.search) or
             not location(m.home) or m.home.dimension ~= "minecraft:overworld" or
             not mining_states[m.state] or not mining_events[m.event] or
             not integer(m.revision, 0, 2000000000) or not integer(m.steps, 0, 2000000000) or
@@ -303,6 +332,7 @@ local function managed_mining(s, deps, save)
             detail = m.detail, event = m.event, target_index = m.target_index,
             directive_revision = m.directive_revision,
             execution_lease_id = m.execution_lease_id,
+            search_revision = m.search and m.search.revision,
             cycle_actions = m.cycle_actions, inventory = items,
             gathered = copy(m.gathered), delivered = copy(m.delivered), owned = copy(m.owned),
             route_update = {base_revision = acknowledged_revision or deps.null,
@@ -553,7 +583,7 @@ local function managed_mining(s, deps, save)
         local u = row % 2 == 0 and column + 1 or m.parameters.area.forward - column
         local f = headings[m.home.heading]
         return {x = m.home.position.x + f[1] * u - f[2] * row,
-            y = m.parameters.targets[m.target_index].y,
+            y = m.search and m.search.y or m.parameters.targets[m.target_index].y,
             z = m.home.position.z + f[2] * u + f[1] * row}
     end
     local function deposit(preparing)
@@ -609,6 +639,7 @@ local function managed_mining(s, deps, save)
             return
         end
         if type(remote) ~= "table" or not uuid(remote.id) or not mining_parameters(remote.parameters) or
+            not search_valid(remote.parameters, remote.search) or
             not location(remote.home) or remote.home.dimension ~= "minecraft:overworld" or
             not integer(remote.home.position.y, -64, 319) or
             not integer(remote.target_index, 1, #remote.parameters.targets) or
@@ -616,9 +647,9 @@ local function managed_mining(s, deps, save)
             (remote.directive_revision ~= nil and not integer(remote.directive_revision, 1, 2000000000)) or
             not finite(server_time) or not
             ({queued = true, running = true, returning = true, cancelling = true, paused = true,
-                completed = true, cancelled = true, failed = true, expired = true})[remote.state] or
+                completed = true, partial = true, cancelled = true, failed = true, expired = true})[remote.state] or
             not ({prepare = true, work = true, ["return"] = true, deposit = true, pause = true,
-                complete = true, cancelled = true})[remote.command] then
+                complete = true, partial = true, cancelled = true})[remote.command] then
             error("Invalid managed mining response; refusing movement", 0)
         end
         if remote.execution_protocol ~= nil and (remote.execution_protocol ~= 1 or not deps.execution) then
@@ -639,7 +670,8 @@ local function managed_mining(s, deps, save)
             m = {id = remote.id, parameters = copy(remote.parameters), home = copy(remote.home),
                 state = "preparing", event = "", detail = "Preparing at home", revision = 0,
                 steps = 0, cycle_actions = 0, target_index = 1, cursor = 0, route = "", frontier = "",
-                gathered = {}, delivered = {}, owned = {}, reserved = {}, prepared = false, repeated = 0}
+                gathered = {}, delivered = {}, owned = {}, reserved = {}, prepared = false, repeated = 0,
+                search = copy(remote.search)}
             m.directive_revision = remote.directive_revision
             active_directive_revision = remote.directive_revision
             s.managed = m
@@ -672,6 +704,7 @@ local function managed_mining(s, deps, save)
             ((remote.command == "return" or remote.command == "deposit") and
                 (remote.state == "returning" or remote.state == "cancelling")) or
             (remote.command == "complete" and remote.state == "completed") or
+            (remote.command == "partial" and remote.state == "partial") or
             (remote.command == "cancelled" and remote.state == "cancelled")
         if not permitted then self.pause("CMS state does not authorize the requested mining action"); return end
         active_directive_revision = remote.directive_revision
@@ -693,7 +726,7 @@ local function managed_mining(s, deps, save)
                 self.pause("Reserved supply slot changed; verify inventory before continuing", true); return
             end
         end
-        if remote.command == "complete" or remote.command == "cancelled" then
+        if remote.command == "complete" or remote.command == "partial" or remote.command == "cancelled" then
             if #m.route ~= 0 or not same(s.location, m.home) or m.event ~= "deposited" then
                 self.pause("CMS completion requires verified home and completed deposit"); return
             end
@@ -704,7 +737,15 @@ local function managed_mining(s, deps, save)
                     end
                 end
             end
-            m.state, m.event, m.detail = remote.command == "complete" and "completed" or "cancelled", "", "Home, deposited"
+            if remote.command == "partial" then
+                local missing = false
+                for _, target in ipairs(m.parameters.targets) do
+                    if target.quantity == "unlimited" or (m.delivered[target.item] or 0) < target.quantity then missing = true end
+                end
+                if not m.search or not missing then self.pause("Partial result requires unmet search quantities"); return end
+            end
+            m.state = remote.command == "complete" and "completed" or remote.command == "partial" and "partial" or "cancelled"
+            m.event, m.detail = "", "Home, deposited"
             flush()
             return
         end
@@ -734,9 +775,14 @@ local function managed_mining(s, deps, save)
             deposit(false)
             return
         end
-        if remote.target_index ~= m.target_index then
+        if m.search and remote.search.revision == m.search.revision and
+            not same_search(remote.search, m.search) then
+            self.pause("CMS changed an existing search pass; refusing movement"); return
+        end
+        if remote.target_index ~= m.target_index or (m.search and remote.search.revision ~= m.search.revision) then
             if #m.route ~= 0 or not same(s.location, m.home) then self.pause("Resource change requires home"); return end
             m.target_index, m.cursor, m.frontier = remote.target_index, 0, ""
+            m.search = copy(remote.search)
         end
         if m.state ~= "working" then
             if m.state == "at_home" then m.cycle_actions = 0 end
@@ -747,7 +793,18 @@ local function managed_mining(s, deps, save)
         if m.event ~= "" then return end
         local _, counts, occupied, empty = inventory()
         local target = m.parameters.targets[m.target_index]
-        if target.quantity ~= "unlimited" and (m.delivered[target.item] or 0) + (m.owned[target.item] or 0) >= target.quantity then
+        local reached = target.quantity ~= "unlimited" and
+            (m.delivered[target.item] or 0) + (m.owned[target.item] or 0) >= target.quantity
+        if m.search then
+            reached = true
+            for _, index in ipairs(m.search.targets) do
+                local item = m.parameters.targets[index]
+                if item.quantity == "unlimited" or (m.delivered[item.item] or 0) + (m.owned[item.item] or 0) < item.quantity then
+                    reached = false
+                end
+            end
+        end
+        if reached then
             event("target_reached", "Requested items carried; awaiting CMS return"); return
         end
         if not empty or occupied >= 14 then event("capacity", "Inventory capacity reached; awaiting CMS return"); return end
@@ -759,10 +816,20 @@ local function managed_mining(s, deps, save)
             move(m.frontier:sub(#m.route + 1, #m.route + 1), "resume")
             return
         end
+        if m.search then
+            local covered, before = {}, m.cursor
+            for _, index in ipairs(m.search.covered) do covered[index] = true end
+            while covered[m.cursor] do m.cursor = m.cursor + 1 end
+            if m.cursor ~= before then flush(); return end
+        end
         if m.cursor >= m.parameters.area.forward * m.parameters.area.width then
             event("search_exhausted", "Approved search area exhausted; awaiting CMS return"); return
         end
         local destination, p = waypoint(m.cursor), s.location.position
+        if m.search and p.y ~= m.search.y then
+            local f = headings[m.home.heading]
+            destination = {x = m.home.position.x + f[1], y = m.search.y, z = m.home.position.z + f[2]}
+        end
         if p.x == destination.x and p.y == destination.y and p.z == destination.z then
             m.cursor = m.cursor + 1
             flush()

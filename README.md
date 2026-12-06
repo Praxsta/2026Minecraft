@@ -225,9 +225,20 @@ Water/lava may be traversed only when the Minecraft
 movement API succeeds. The simulator models this behaviour, not fluid physics,
 chunk tickets or actual multiplayer protection.
 
+The CMS wizard uses `search_mode:"coverage"` with `mining_search_protocol:1` and
+up to eight selected resources. Targets at the same depth share a search pass;
+the first quota does not stop the others. Exhausted resources record shortfalls
+and do not block subsequent depths. Azure remembers confirmed visited cells by
+world/dimension/absolute position across tasks and sends covered waypoints to skip.
+New passes reuse the entrance shaft and change only after home/deposit confirmation.
+Pass identity is journalled and echoed in checkpoints; changed same-ID plans are
+rejected. Searches stay at selected depths inside the approved rectangle.
 Only a single selected resource may use Unlimited. It repeats bounded work and
-deposit cycles, but never expands beyond the approved rectangle. Search exhaustion
-returns/deposits and pauses rather than claiming a requested quantity was found.
+deposit cycles, but never expands beyond the approved rectangle. Coverage-mode
+exhaustion returns/deposits and ends `partial`, with unmet quantities visible,
+rather than falsely completing the shopping list. Partial is terminal and safe
+for normal maintenance. Legacy requests without coverage mode still pause on
+exhaustion and retain the four-resource limit.
 Finite completion requires every requested quantity newly delivered to home.
 Cancellation also returns and deposits before acknowledgement.
 Return/cancellation takes precedence over unfinished preparation. A late
