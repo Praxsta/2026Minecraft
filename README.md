@@ -245,7 +245,11 @@ must be running; closing the PC dashboard is different from stopping either.
 
 Automated Lua/relay tests cover these paths. Bounded actual ATM10 checks verified
 one-stone measured delivery, cancellation/home recovery and tagged modded-leaf
-clearance. Long-run/deep mining and shared batching in game are not certified.
+clearance. Bounded shared Work/Return additionally verified multiple physical
+actions per accepted exchange, late Work acknowledgement after cancellation and
+confirmed home SOUTH with an empty route/journal intent. That corridor was already
+clear; it did not verify new material collection under a lease. Long-run/deep
+mining, live lease expiry/network failures and batch crash recovery are not certified.
 
 #### Shared execution contract for physical modules
 
