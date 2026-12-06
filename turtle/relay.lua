@@ -89,6 +89,7 @@ if reboot_state and (not valid_request_id(reboot_state.id) or
 end
 local delay = 1
 local navigation
+local execution
 local update
 local runtime_identity
 if fs.exists(sibling("updater.lua")) and fs.exists(sibling("sha256.lua")) then
@@ -103,8 +104,12 @@ if turtle then
     if fs.exists(sibling("navigation.lua")) then
         local chunk, reason = loadfile(sibling("navigation.lua"))
         if not chunk then error("Cannot load navigation.lua: " .. tostring(reason), 0) end
-        navigation = chunk().new({read = restore_json, save = write_json,
-            turtle = turtle, peripheral = peripheral, null = textutils.json_null})
+        local factory = chunk()
+        if not once and parallel and parallel.waitForAny and factory.execution then
+            execution = factory.execution({now = function() return os.epoch("utc") end, sleep = sleep})
+        end
+        navigation = factory.new({read = restore_json, save = write_json,
+            turtle = turtle, peripheral = peripheral, null = textutils.json_null, execution = execution})
     else
         print("WARNING: navigation.lua not installed; navigation capability disabled")
     end
@@ -114,7 +119,7 @@ print("Name: " .. (os.getComputerLabel() or ("Computer " .. os.getComputerID()))
 print(navigation and "Movement only by explicit bounded automation. Ctrl+T to stop." or
     "No movement or arbitrary code execution. Ctrl+T to stop.")
 
-local function exchange()
+local function snapshot()
     local x, y, z = gps.locate(2, false)
     if navigation then navigation.observe_gps(x, y, z) end
     local report = {
@@ -126,6 +131,7 @@ local function exchange()
         job_protocol = 1, rename_protocol = 1, reboot_protocol = 1, boot_id = boot_id,
         exchange_protocol = 2
     }
+    if execution then report.execution_protocol = 1 end
     if x then report.position = {x = x, y = y, z = z} end
     if runtime_identity then
         report.update_protocol = 1
@@ -146,7 +152,7 @@ local function exchange()
             if turtle.getItemCount(slot) > 0 then report.occupied_slots = report.occupied_slots + 1 end
         end
     end
-    local response, reason, failure = http.post({
+    return {
         url = config.endpoint .. "/api/exchange", redirect = false, timeout = 15,
         headers = {["Authorization"] = "Bearer " .. config.token, ["Content-Type"] = "application/json"},
         body = textutils.serializeJSON({device_id = config.device_id, report = report, ack = saved,
@@ -158,33 +164,39 @@ local function exchange()
                 id = reboot_state.id, origin_boot_id = reboot_state.origin_boot_id,
                 stage = reboot_state.origin_boot_id == boot_id and "prepared" or "resumed"} or nil,
             job = job and {id = job.id, state = job.state, elapsed_seconds = job.elapsed_seconds} or nil})
-    })
+    }
+end
+local function exchange()
+    -- Snapshot and command processing share the executor lock; HTTP never holds it.
+    local request = execution and execution.exclusive(snapshot) or snapshot()
+    local started = os.epoch("utc")
+    local response, reason, failure = http.post(request)
     if not response then
         local status = failure and failure.getResponseCode()
         if failure then failure.close() end
-        return nil, status and ("HTTP " .. status) or tostring(reason)
+        return nil, status and ("HTTP " .. status) or tostring(reason), started
     end
     local content = response.readAll()
     response.close()
     local ok, result = pcall(textutils.unserializeJSON, content)
     if not ok or type(result) ~= "table" or type(result.server_time_ms) ~= "number" then
-        return nil, "Invalid relay response"
+        return nil, "Invalid relay response", started
     end
     if result.exchange_protocol ~= nil or result.exchange_status ~= nil then
         if result.exchange_protocol ~= 2 or
             (result.exchange_status ~= "accepted" and result.exchange_status ~= "rejected") then
-            return nil, "Invalid exchange acceptance status"
+            return nil, "Invalid exchange acceptance status", started
         end
         if result.exchange_status == "rejected" then
             local issue = result.exchange_error
             if type(issue) ~= "table" or (issue.status ~= 400 and issue.status ~= 409) or
                 type(issue.detail) ~= "string" or #issue.detail > 256 or
                 issue.detail:find("[%z\1-\31\127]") then
-                return nil, "Invalid checkpoint rejection detail"
+                return nil, "Invalid checkpoint rejection detail", started
             end
         end
     end
-    return result
+    return result, nil, started
 end
 
 local function apply_job(remote)
@@ -253,10 +265,13 @@ local function wait_with_progress(seconds)
     end
 end
 
+local function relay_loop()
 repeat
-    local result, reason = exchange()
+    local result, reason, started = exchange()
     local acknowledge_now = false
     local wait = delay
+    local function accept()
+    if execution then execution.stop() end
     if result and result.exchange_status == "rejected" then
         local reason = string.sub("Command checkpoint rejected: " .. result.exchange_error.detail, 1, 256)
         print(os.date("!%H:%M:%S") .. " relay connected; " .. reason)
@@ -276,9 +291,10 @@ repeat
                     preparing = true, working = true, unloading = true, at_home = true, paused = true})[value.state]
         end
         if update then
+            local mining_status = navigation and (navigation.mining_status or navigation.mining_progress)
             local busy = nonterminal(job) or nonterminal(result.job) or
                 nonterminal(navigation and navigation.progress()) or nonterminal(result.automation) or
-                nonterminal(navigation and navigation.mining_progress and navigation.mining_progress()) or nonterminal(result.mining) or
+                nonterminal(mining_status and mining_status()) or nonterminal(result.mining) or
                 (reboot_state and reboot_state.phase ~= "confirmed") or
                 (result.reboot ~= nil and result.reboot ~= textutils.json_null) or result.reboot_status == "accepted"
             acknowledge_now = update.apply(result.update, result.update_status, result.server_time_ms, busy) or acknowledge_now
@@ -352,6 +368,7 @@ repeat
             else print("Expired reboot ignored") end
         end
         if navigation then
+            if execution then execution.receive(result.mining, started, result.server_time_ms) end
             if navigation.acknowledge_mining then navigation.acknowledge_mining(result.mining) end
             if result.movement_calibration_required then
                 navigation.invalidate("Offline/restart detected; verify coordinates and recalibrate facing")
@@ -365,5 +382,20 @@ repeat
         print("Retry in " .. wait .. " seconds")
         delay = math.min(wait * 2, 120)
     end
+    end
+    if execution then execution.exclusive(accept) else accept() end
     if not once and not acknowledge_now then wait_with_progress(wait) end
 until once
+end
+if execution then
+    parallel.waitForAny(relay_loop, function()
+        execution.worker(function(remote)
+            local before = navigation.mining_status()
+            navigation.apply_mining(remote, os.epoch("utc"))
+            local after = navigation.mining_status()
+            return navigation.mining_can_continue() and before and after and after.revision > before.revision
+        end)
+    end)
+else
+    relay_loop()
+end

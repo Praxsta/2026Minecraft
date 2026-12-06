@@ -192,7 +192,9 @@ This version explicitly supports inventory stack counts up to 64.
 
 The turtle reports item counts, gathered/carried/delivered quantities, phase,
 action/checkpoint counters and compact route deltas. Azure decides when to return
-and continue. Every successful exchange permits at most one physical action.
+and continue. Legacy clients permit at most one physical action per exchange.
+Capability-negotiated managed Work/Return use the shared bounded executor below;
+preparation/deposit remain single-action.
 Inventory/budget limits stop outward work while awaiting the CMS return command.
 The route is bounded to 1,024 moves and a work cycle to 16,384 action attempts,
 including turns, digs and transfers; return capacity is reserved before excavation.
@@ -241,8 +243,52 @@ journal for manual reconciliation rather than replaying the transfer. Matching
 server/turtle records are not independent GPS evidence. Minecraft and the relay
 must be running; closing the PC dashboard is different from stopping either.
 
-Automated Lua/relay tests cover these paths. Actual ATM10 acceptance of the new
-miner is pending; do not treat simulator success as certification for live use.
+Automated Lua/relay tests cover these paths. Bounded actual ATM10 checks verified
+one-stone measured delivery, cancellation/home recovery and tagged modded-leaf
+clearance. Long-run/deep mining and shared batching in game are not certified.
+
+#### Shared execution contract for physical modules
+
+The existing verified navigation bundle exports `execution({now, sleep})`.
+All new managed physical modules must use this runner rather than execute a whole
+layer, tunnel or blueprint segment inside a command handler. Module `step` performs
+at most one physical API action; movement, turns, digs and placements each consume
+budget. A batch is authorization, not a transaction or a delayed journal commit.
+
+`report.execution_protocol:1` requires exchange protocol 2 and navigation protocol 1.
+Matching CMS mining responses include `execution_protocol:1`, `ack_steps` and an
+optional `execution_lease:{id,max_actions,duration_ms,expires_at_ms}`. Leases are
+bound to job ID, directive and acknowledged checkpoint. Initial ceilings are four
+physical attempts and 2,000 real milliseconds. Older peers retain one-action mode;
+`--once` does not advertise batching. Preparation/deposit are not batched.
+
+One cooperative worker runs alongside HTTP. `exclusive(callback)` serializes
+report/GPS capture and control handling against a physical step and its journal.
+Network waits do not hold that lock; GPS currently does, so missing GPS can still
+limit throughput. `receive` revokes the old lease before accepting a correlated
+response. Call `ready(remote,steps)`, persist intent, then `take(remote,steps)`
+immediately before the API action and commit its measured outcome afterwards.
+Stop the runner on pause/error; return false from a worker step if awaiting CMS
+or unable to advance. Never catch an uncertain outcome and continue a batch.
+
+UTC expiry is anchored to request start: response latency consumes authorization
+time. Duplicate grants do not replenish actions; post-snapshot actions count
+against renewal's `ack_steps`. Leases are never restored from disk. Report/status
+reads must not replace an in-flight snapshot's acknowledgement identity.
+
+Cancel/Return stops outward execution at the next physical boundary, not after a
+layer. The current uninterruptible API call may finish. If the response acknowledges
+an older snapshot, retain and report later work under its original directive before
+adopting Return; never relabel gathered items as return activity. Return/deposit
+completion remains distinct from outward stopping. Lost connectivity stops new
+action starts at lease expiry, not necessarily completion of a blocked API call.
+Reboot still requires position/accounting reconciliation before new physical work.
+
+Private tests execute the real Lua worker with yielding actions, snapshot/control
+races, per-action cancellation, 1x/10x/30x timers, duplicate/delayed grants,
+renewal accounting, expiry after intent writes and interrupted batch actions.
+The legacy builder is not migrated by this API; module-specific placement and
+inventory verification remain required.
 
 Protocol-capable turtles advertise `report.navigation_protocol = 1`, with optional
 `report.location` containing world, dimension, integer position, heading and

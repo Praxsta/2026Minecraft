@@ -1,4 +1,4 @@
--- No world action is performed except while processing a fresh relay response.
+-- Physical work requires a fresh response or a bounded, unexpired execution lease.
 local M = {}
 local headings = {north = {0, -1}, east = {1, 0}, south = {0, 1}, west = {-1, 0}}
 local active = {running = true, returning = true}
@@ -28,6 +28,80 @@ local function uuid(value)
     if type(value) ~= "string" then return false end
     local a, b, c, d, e = value:match("^(%x+)%-(%x+)%-(%x+)%-(%x+)%-(%x+)$")
     return a and #a == 8 and #b == 4 and #c == 4 and #d == 4 and #e == 12
+end
+-- Shared by physical modules. Leases are deliberately memory-only: reboot never resumes a grant.
+function M.execution(deps)
+    local self, lease, control = {}, nil, nil
+    local locked, working = false, false
+    local last_id, last_revision, last_directive
+    function self.stop() lease, control = nil, nil end
+    function self.exclusive(callback)
+        locked = true
+        while working do deps.sleep(0) end
+        local values = table.pack(callback())
+        locked = false
+        return table.unpack(values, 1, values.n)
+    end
+    function self.receive(remote, started, server_time)
+        self.stop()
+        control = nil
+        if type(remote) ~= "table" or remote.execution_protocol == nil then return end
+        if remote.execution_protocol ~= 1 or not uuid(remote.id) or
+            not integer(remote.directive_revision, 1, 2000000000) or
+            not integer(remote.ack_revision, 0, 2000000000) or
+            not integer(remote.ack_steps, 0, 2000000000) or not finite(started) or not finite(server_time) then
+            error("Invalid execution control; refusing work", 0)
+        end
+        if remote.id == last_id and (remote.directive_revision < last_directive or
+            remote.ack_revision < last_revision) then error("Stale execution control; refusing work", 0) end
+        control = copy(remote)
+        local repeated = remote.id == last_id and remote.ack_revision == last_revision and
+            remote.directive_revision == last_directive
+        last_id, last_revision, last_directive = remote.id, remote.ack_revision, remote.directive_revision
+        local grant = remote.execution_lease
+        if grant == nil then return end
+        if type(grant) ~= "table" or type(grant.id) ~= "string" or
+            grant.id ~= string.format("%s:%.0f:%.0f", remote.id, remote.directive_revision, remote.ack_revision) or
+            not integer(grant.max_actions, 1, 4) or not integer(grant.duration_ms, 1, 2000) or
+            not finite(grant.expires_at_ms) then error("Invalid execution lease; refusing work", 0) end
+        if repeated then return end
+        lease = {remote = control, id = grant.id, base_steps = remote.ack_steps,
+            max_actions = grant.max_actions, used = 0,
+            deadline = started + math.min(grant.duration_ms, math.max(0, grant.expires_at_ms - server_time))}
+    end
+    function self.accepts(remote, current)
+        return control and current and control.id == remote.id and current.id == remote.id and
+            control.command == remote.command and control.directive_revision == remote.directive_revision and
+            control.ack_revision == remote.ack_revision and
+            remote.directive_revision >= (current.directive_revision or 0) and
+            remote.ack_revision <= current.revision and remote.ack_steps <= current.steps and
+            current.steps - remote.ack_steps <= 4
+    end
+    function self.ready(remote, steps)
+        if not lease or lease.remote.id ~= remote.id or
+            lease.remote.directive_revision ~= remote.directive_revision or
+            lease.remote.ack_revision ~= remote.ack_revision then return end
+        local used = math.max(lease.used, steps - lease.base_steps)
+        return steps >= lease.base_steps and used < lease.max_actions and deps.now() < lease.deadline
+    end
+    function self.take(remote, steps)
+        if not self.ready(remote, steps) then return end
+        lease.used = math.max(lease.used, steps - lease.base_steps)
+        lease.used = lease.used + 1
+        return lease.id
+    end
+    function self.worker(step)
+        while true do
+            if not locked and lease and lease.used < lease.max_actions and deps.now() < lease.deadline then
+                working = true
+                local keep = step(lease.remote)
+                working = false
+                if not keep then self.stop() end
+            end
+            deps.sleep(0)
+        end
+    end
+    return self
 end
 local function location(value)
     if type(value) ~= "table" or type(value.world_id) ~= "string" or
@@ -124,7 +198,7 @@ end
 local function managed_mining(s, deps, save)
     local turtle, peripheral = deps.turtle, deps.peripheral
     local self, sent, acknowledged_route, acknowledged_revision = {}, nil, "", nil
-    local active_directive_revision
+    local active_directive_revision, active_remote
     local function invalid() error("Invalid managed mining checkpoint; inspect relay-navigation.json", 0) end
     local function counts_valid(value, targets)
         if type(value) ~= "table" then return false end
@@ -143,6 +217,8 @@ local function managed_mining(s, deps, save)
             not integer(m.revision, 0, 2000000000) or not integer(m.steps, 0, 2000000000) or
             not integer(m.cycle_actions, 0, 16384) or not integer(m.target_index, 1, #m.parameters.targets) or
             (m.directive_revision ~= nil and not integer(m.directive_revision, 1, 2000000000)) or
+            (m.execution_lease_id ~= nil and (type(m.execution_lease_id) ~= "string" or
+                #m.execution_lease_id > 128 or not m.execution_lease_id:match("^[%w_:%-]+$"))) or
             not integer(m.cursor, 0, m.parameters.area.forward * m.parameters.area.width) or
             type(m.route) ~= "string" or #m.route > 1024 or m.route:find("[^NESWUD]") or
             type(m.frontier) ~= "string" or #m.frontier > 1024 or m.frontier:find("[^NESWUD]") or
@@ -180,6 +256,7 @@ local function managed_mining(s, deps, save)
     function self.unfinished() return m and not mining_terminal[m.state] end
     function self.pause(reason, uncertain)
         if not self.unfinished() then return end
+        if deps.execution then deps.execution.stop() end
         local name = uncertain and "verification_required" or "blocked"
         if m.state == "paused" and m.event == name and m.detail == reason then return end
         m.state = "paused"
@@ -212,10 +289,14 @@ local function managed_mining(s, deps, save)
         return {id = m.id, state = m.state, revision = m.revision, steps = m.steps,
             detail = m.detail, event = m.event, target_index = m.target_index,
             directive_revision = m.directive_revision,
+            execution_lease_id = m.execution_lease_id,
             cycle_actions = m.cycle_actions, inventory = items,
             gathered = copy(m.gathered), delivered = copy(m.delivered), owned = copy(m.owned),
             route_update = {base_revision = acknowledged_revision or deps.null,
                 keep = keep, append = m.route:sub(keep + 1)}}
+    end
+    function self.status()
+        return m and {id = m.id, state = m.state, revision = m.revision, steps = m.steps}
     end
     function self.acknowledge(remote)
         if not m or type(remote) ~= "table" or remote.id ~= m.id or
@@ -293,9 +374,19 @@ local function managed_mining(s, deps, save)
         if m.cycle_actions >= 16384 or m.steps >= 1999999999 then
             self.pause("Action budget exhausted; operator recovery required"); return
         end
+        local leased = active_remote.execution_protocol == 1 and
+            (active_remote.command == "work" or active_remote.command == "return")
+        if leased and not deps.execution.ready(active_remote, m.steps) then return end
         s.intent = {id = m.id, action = name, from = copy(s.location),
             to = copy(next_location or s.location), route_after = next_route or m.route}
         save()
+        local lease_id = leased and deps.execution.take(active_remote, m.steps) or nil
+        if leased and not lease_id then
+            s.intent = nil
+            save()
+            return
+        end
+        m.execution_lease_id = lease_id
         local ok, result, reason = pcall(turtle[name])
         if not ok then
             s.location.confidence = "uncertain"
@@ -316,6 +407,7 @@ local function managed_mining(s, deps, save)
         end
         s.intent = nil
         flush()
+        if m.state == "paused" and deps.execution then deps.execution.stop() end
     end
     local function turn_to(heading)
         if s.location.heading == heading then return false end
@@ -465,6 +557,10 @@ local function managed_mining(s, deps, save)
                 complete = true, cancelled = true})[remote.command] then
             error("Invalid managed mining response; refusing movement", 0)
         end
+        if remote.execution_protocol ~= nil and (remote.execution_protocol ~= 1 or not deps.execution) then
+            error("Unsupported managed execution protocol; refusing movement", 0)
+        end
+        active_remote = remote
         if not m or m.id ~= remote.id then
             for _, id in ipairs(s.managed_history) do if id == remote.id then return end end
             if remote.state ~= "queued" or remote.expires_at_ms <= server_time then return end
@@ -497,7 +593,14 @@ local function managed_mining(s, deps, save)
             self.pause("CMS mission parameters/home changed; refusing movement"); return
         end
         self.acknowledge(remote)
-        if remote.ack_revision < m.revision then return end
+        if remote.ack_revision < m.revision and not
+            (deps.execution and deps.execution.accepts(remote, m)) then return end
+        if remote.ack_revision < m.revision and remote.execution_protocol == 1 and
+            remote.directive_revision ~= m.directive_revision and remote.ack_steps < m.steps then
+            -- Stop now, but report the old action/accounting before adopting a different directive.
+            deps.execution.stop()
+            return
+        end
         if remote.ack_revision > m.revision then self.pause("CMS checkpoint ahead of turtle; reconciliation required", true); return end
         local permitted = (remote.command == "pause") or
             ((remote.command == "prepare" or remote.command == "work") and
@@ -605,6 +708,10 @@ local function managed_mining(s, deps, save)
         else direction = p.y < destination.y and "U" or "D" end
         move(direction, "excavate")
     end
+    function self.can_continue()
+        return m and (m.state == "working" or m.state == "returning") and m.event == "" and
+            trusted(s.location) and not s.intent
+    end
     return self
 end
 
@@ -682,10 +789,12 @@ function M.new(deps)
         if task then return {id = task.id, state = task.state, steps = task.steps, detail = task.detail} end
     end
     self.mining_progress = managed.progress
+    self.mining_status = managed.status
     self.apply_mining = managed.apply
     self.acknowledge_mining = managed.acknowledge
     self.reject_mining_checkpoint = managed.reject_checkpoint
     self.mining_unfinished = managed.unfinished
+    self.mining_can_continue = managed.can_continue
     function self.observe_gps(x, y, z)
         if x ~= nil and trusted(s.location) then
             local p = s.location.position
