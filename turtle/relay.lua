@@ -237,7 +237,10 @@ end
 
 local function wait_with_progress(seconds)
     for _ = 1, seconds do
-        sleep(1)
+        local deadline = os.epoch("utc") + 1000
+        repeat
+            sleep(math.max(0.05, (deadline - os.epoch("utc")) / 1000))
+        until os.epoch("utc") >= deadline
         if verified_job and job and job.state == "running" then
             job.elapsed_seconds = math.min(job.duration_seconds, job.elapsed_seconds + 1)
             if job.elapsed_seconds == job.duration_seconds then job.state = "completed" end

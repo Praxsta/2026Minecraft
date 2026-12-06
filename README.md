@@ -99,6 +99,9 @@ Progress is checkpointed every work second in `relay-job.json`. After reboot the
 client verifies its saved job with the relay and automatically resumes remaining
 work. Shutdown time does not count; network/GPS overhead extends wall-clock duration.
 An accepted wait job can keep working through network outages and report later.
+Polling, wait-job progress and retry backoff use UTC wall-clock seconds, not
+Minecraft tick speed. Accelerated `/tick rate` therefore does not bypass Azure's
+polling limit or shorten a requested wait.
 Cancellation takes effect on the next successful exchange, not instantly. A job
 may finish before cancellation arrives. Wait/report jobs never change the world.
 Do not delete or edit progress files while a job is active. `.tmp`/`.bak` files
