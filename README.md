@@ -209,6 +209,9 @@ Cancellation also returns and deposits before acknowledgement.
 Return/cancellation takes precedence over unfinished preparation. A late
 preparation report is acknowledged without restarting work, keeping telemetry
 connected while the requested return/deposit completes.
+Reconnect retains the acknowledged route revision even when offline detection
+pauses the turtle before applying that response. Reporting can continue while
+movement remains blocked until explicit position/facing verification.
 
 Startup or a relay gap over 35 seconds pauses the retained mission without
 discarding its home/frontier. Use fresh CMS calibration, then Return or Resume.

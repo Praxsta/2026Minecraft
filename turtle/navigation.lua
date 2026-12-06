@@ -476,11 +476,11 @@ local function managed_mining(s, deps, save)
         if not same_parameters(m.parameters, remote.parameters) or not same(m.home, remote.home) then
             self.pause("CMS mission parameters/home changed; refusing movement"); return
         end
-        if remote.ack_revision < m.revision then return end
-        if remote.ack_revision > m.revision then self.pause("CMS checkpoint ahead of turtle; reconciliation required", true); return end
         if sent and sent.revision == remote.ack_revision then
             acknowledged_route, acknowledged_revision = sent.route, sent.revision
         end
+        if remote.ack_revision < m.revision then return end
+        if remote.ack_revision > m.revision then self.pause("CMS checkpoint ahead of turtle; reconciliation required", true); return end
         local permitted = (remote.command == "pause") or
             ((remote.command == "prepare" or remote.command == "work") and
                 (remote.state == "queued" or remote.state == "running")) or
