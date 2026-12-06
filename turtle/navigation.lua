@@ -751,7 +751,7 @@ local function managed_mining(s, deps, save)
             event("target_reached", "Requested items carried; awaiting CMS return"); return
         end
         if not empty or occupied >= 14 then event("capacity", "Inventory capacity reached; awaiting CMS return"); return end
-        if m.cycle_actions + (#m.route + 1) * 20 + 64 >= 16384 then
+        if m.cycle_actions + (#m.route + 1) * 17 + 64 >= 16384 then
             event("cycle_budget", "Return budget reserved; awaiting CMS return"); return
         end
         if #m.route < #m.frontier then
