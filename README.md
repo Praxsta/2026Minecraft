@@ -200,12 +200,21 @@ The route is bounded to 1,024 moves and a work cycle to 16,384 action attempts,
 including turns, digs and transfers; return capacity is reserved before excavation.
 At home, new cycles replay the saved frontier rather than starting over.
 
-Leaf blocks named `*_leaves` and tagged `minecraft:leaves` may be cleared only
-during excavation inside the approved area, including modded leaves. Untagged
-lookalikes remain blocked; the straight-tunnel legacy miner is unchanged.
-Return follows verified route cells, inspecting each destination. Bounded clearing
-of fallen gravel/sand is permitted; leaves, containers, unknown solids and other new
-obstructions pause recovery. Water/lava may be traversed only when the Minecraft
+Managed mining drills ordinary blocks without a terrain-name/tag allowlist.
+The approved area authorises removal of natural **and placed** ordinary blocks,
+including unfamiliar modded terrain. Return and frontier replay can re-drill
+obstructions, but follow recorded cells rather than finding a new route.
+Each destination is inspected; any detected peripheral (inventory or device)
+is protected, and unavailable peripheral inspection stops drilling.
+Home storage is outside the excavation bounds and is never a drilling target.
+Minecraft protection/unbreakable blocks produce an explicit failed dig, including
+the block ID, and pause without retrying the remaining batch. Replenishing
+obstructions allow at most eight successful digs before recovery pauses.
+Not all modded block entities expose peripherals: this cannot guarantee protection
+of undiscoverable machines/storage or make arbitrary approved areas harmless.
+No free inventory slot also pauses return drilling without discarding items.
+The straight-tunnel legacy miner retains its original allowlist.
+Water/lava may be traversed only when the Minecraft
 movement API succeeds. The simulator models this behaviour, not fluid physics,
 chunk tickets or actual multiplayer protection.
 

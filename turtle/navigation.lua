@@ -370,7 +370,7 @@ local function managed_mining(s, deps, save)
         end
         return true, value
     end
-    local function action(name, next_location, next_route, success)
+    local function action(name, next_location, next_route, success, obstruction)
         if m.cycle_actions >= 16384 or m.steps >= 1999999999 then
             self.pause("Action budget exhausted; operator recovery required"); return
         end
@@ -403,7 +403,8 @@ local function managed_mining(s, deps, save)
             success()
         else
             m.state, m.event = "paused", "blocked"
-            m.detail = string.sub(name .. " failed: " .. tostring(reason), 1, 256)
+            m.detail = string.sub(name .. " failed" ..
+                (obstruction and " (" .. obstruction .. ")" or "") .. ": " .. tostring(reason), 1, 256)
         end
         s.intent = nil
         flush()
@@ -448,11 +449,12 @@ local function managed_mining(s, deps, save)
         end
         if not found and block ~= "No block to inspect" then self.pause("Cannot verify destination"); return end
         if found and not fluids[block.name] then
-            local recoverable = block.name == "minecraft:gravel" or block.name == "minecraft:sand"
-            local leaves = block.name:match("_leaves$") and type(block.tags) == "table" and
-                block.tags["minecraft:leaves"] == true
-            if not (safe[block.name] or leaves) or (mode ~= "excavate" and not recoverable) then
-                self.pause("Unsafe/unknown route obstruction: " .. tostring(block.name)); return
+            if not peripheral or type(peripheral.getType) ~= "function" then
+                self.pause("Cannot verify destination peripherals"); return
+            end
+            local side = direction == "U" and "top" or direction == "D" and "bottom" or "front"
+            if peripheral.getType(side) then
+                self.pause("Protected inventory/device obstruction: " .. block.name); return
             end
             if m.repeated >= 8 then self.pause("Repeated obstruction replenishment; recovery required"); return end
             local _, before, _, empty = inventory()
@@ -474,7 +476,7 @@ local function managed_mining(s, deps, save)
                     end
                 end
                 m.repeated = m.repeated + 1
-            end)
+            end, block.name)
             return
         end
         local next_route = mode == "return" and m.route:sub(1, -2) or m.route .. direction
