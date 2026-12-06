@@ -254,7 +254,10 @@ must be running; closing the PC dashboard is different from stopping either.
 
 Automated Lua/relay tests cover these paths. Bounded actual ATM10 checks verified
 one-stone measured delivery, cancellation/home recovery and tagged modded-leaf
-clearance. Bounded shared Work/Return additionally verified multiple physical
+clearance. General drilling additionally collected blackwood logs, crossed
+modded peat dirt and completed an automatic capacity return/unload/frontier-resume
+cycle. No diamonds were observed during those bounded checks.
+Bounded shared Work/Return additionally verified multiple physical
 actions per accepted exchange, late Work acknowledgement after cancellation and
 confirmed home SOUTH with an empty route/journal intent. That corridor was already
 clear; it did not verify new material collection under a lease. Long-run/deep
