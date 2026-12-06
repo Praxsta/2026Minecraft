@@ -264,11 +264,16 @@ one-stone measured delivery, cancellation/home recovery and tagged modded-leaf
 clearance. General drilling additionally collected blackwood logs, crossed
 modded peat dirt and completed an automatic capacity return/unload/frontier-resume
 cycle. No diamonds were observed during those bounded checks.
+Later stack-consolidation commissioning verified six cobbled deepslate in one
+stack, growing to 58. A bounded diamond-1 request at Y -59 completed after returning
+home SOUTH, unloading all four occupied slots, and confirming gathered 1,
+delivered 1, owned 0 with matching completed checkpoints.
 Bounded shared Work/Return additionally verified multiple physical
 actions per accepted exchange, late Work acknowledgement after cancellation and
 confirmed home SOUTH with an empty route/journal intent. That corridor was already
-clear; it did not verify new material collection under a lease. Long-run/deep
-mining, live lease expiry/network failures and batch crash recovery are not certified.
+clear; later general-drilling/packing checks verified material collection under
+leases and recovery from an observed expired grant. Long-run/multiplayer soak,
+deliberate network-fault injection and batch crash recovery are not certified.
 
 #### Shared execution contract for physical modules
 
