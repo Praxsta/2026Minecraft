@@ -213,6 +213,19 @@ Reconnect retains the acknowledged route revision even when offline detection
 pauses the turtle before applying that response. Reporting can continue while
 movement remains blocked until explicit position/facing verification.
 
+The relay advertises `report.exchange_protocol = 2`. Valid authenticated
+telemetry can be accepted while command progress is explicitly rejected.
+`exchange_status = "rejected"` is a live connection, not action authorisation:
+the runtime applies no bundled commands, freezes wait-job progress, marks
+navigation uncertain, and submits a paused full-route snapshot. Conflicting
+accounting is never silently repaired. A clean accepted exchange is still
+required before processing commands. Legacy backends without this response
+field remain compatible.
+
+Mining checkpoints retain the `directive_revision` of the instruction that
+produced their state/action. Acknowledgements are consumed before reconnect
+invalidation; receiving a newer directive does not relabel an earlier event.
+
 Startup or a relay gap over 35 seconds pauses the retained mission without
 discarding its home/frontier. Use fresh CMS calibration, then Return or Resume.
 Interrupted movement can be reconciled only against an explicitly confirmed

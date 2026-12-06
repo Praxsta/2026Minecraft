@@ -124,6 +124,7 @@ end
 local function managed_mining(s, deps, save)
     local turtle, peripheral = deps.turtle, deps.peripheral
     local self, sent, acknowledged_route, acknowledged_revision = {}, nil, "", nil
+    local active_directive_revision
     local function invalid() error("Invalid managed mining checkpoint; inspect relay-navigation.json", 0) end
     local function counts_valid(value, targets)
         if type(value) ~= "table" then return false end
@@ -141,6 +142,7 @@ local function managed_mining(s, deps, save)
             not mining_states[m.state] or not mining_events[m.event] or
             not integer(m.revision, 0, 2000000000) or not integer(m.steps, 0, 2000000000) or
             not integer(m.cycle_actions, 0, 16384) or not integer(m.target_index, 1, #m.parameters.targets) or
+            (m.directive_revision ~= nil and not integer(m.directive_revision, 1, 2000000000)) or
             not integer(m.cursor, 0, m.parameters.area.forward * m.parameters.area.width) or
             type(m.route) ~= "string" or #m.route > 1024 or m.route:find("[^NESWUD]") or
             type(m.frontier) ~= "string" or #m.frontier > 1024 or m.frontier:find("[^NESWUD]") or
@@ -166,6 +168,7 @@ local function managed_mining(s, deps, save)
     if not array(s.managed_history, 32) then invalid() end
     for _, id in ipairs(s.managed_history) do if not uuid(id) then invalid() end end
     local function flush()
+        if active_directive_revision then m.directive_revision = active_directive_revision end
         m.revision = m.revision + 1
         if m.revision > 2000000000 then error("Managed mining checkpoint counter exhausted", 0) end
         save()
@@ -208,10 +211,22 @@ local function managed_mining(s, deps, save)
         sent = {revision = m.revision, route = m.route}
         return {id = m.id, state = m.state, revision = m.revision, steps = m.steps,
             detail = m.detail, event = m.event, target_index = m.target_index,
+            directive_revision = m.directive_revision,
             cycle_actions = m.cycle_actions, inventory = items,
             gathered = copy(m.gathered), delivered = copy(m.delivered), owned = copy(m.owned),
             route_update = {base_revision = acknowledged_revision or deps.null,
                 keep = keep, append = m.route:sub(keep + 1)}}
+    end
+    function self.acknowledge(remote)
+        if not m or type(remote) ~= "table" or remote.id ~= m.id or
+            not integer(remote.ack_revision, 0, m.revision) then return end
+        if sent and sent.revision == remote.ack_revision then
+            acknowledged_route, acknowledged_revision = sent.route, sent.revision
+        end
+    end
+    function self.reject_checkpoint(reason)
+        acknowledged_route, acknowledged_revision = "", nil
+        self.pause(reason, true)
     end
     function self.intent_valid(intent)
         if not m or intent.id ~= m.id or type(intent.action) ~= "string" or not
@@ -440,6 +455,7 @@ local function managed_mining(s, deps, save)
             not integer(remote.home.position.y, -64, 319) or
             not integer(remote.target_index, 1, #remote.parameters.targets) or
             not integer(remote.ack_revision, 0, 2000000000) or not finite(remote.expires_at_ms) or
+            (remote.directive_revision ~= nil and not integer(remote.directive_revision, 1, 2000000000)) or
             not finite(server_time) or not
             ({queued = true, running = true, returning = true, cancelling = true, paused = true,
                 completed = true, cancelled = true, failed = true, expired = true})[remote.state] or
@@ -462,6 +478,8 @@ local function managed_mining(s, deps, save)
                 state = "preparing", event = "", detail = "Preparing at home", revision = 0,
                 steps = 0, cycle_actions = 0, target_index = 1, cursor = 0, route = "", frontier = "",
                 gathered = {}, delivered = {}, owned = {}, reserved = {}, prepared = false, repeated = 0}
+            m.directive_revision = remote.directive_revision
+            active_directive_revision = remote.directive_revision
             s.managed = m
             for _, target in ipairs(m.parameters.targets) do
                 m.gathered[target.item], m.delivered[target.item], m.owned[target.item] = 0, 0, 0
@@ -476,9 +494,7 @@ local function managed_mining(s, deps, save)
         if not same_parameters(m.parameters, remote.parameters) or not same(m.home, remote.home) then
             self.pause("CMS mission parameters/home changed; refusing movement"); return
         end
-        if sent and sent.revision == remote.ack_revision then
-            acknowledged_route, acknowledged_revision = sent.route, sent.revision
-        end
+        self.acknowledge(remote)
         if remote.ack_revision < m.revision then return end
         if remote.ack_revision > m.revision then self.pause("CMS checkpoint ahead of turtle; reconciliation required", true); return end
         local permitted = (remote.command == "pause") or
@@ -489,6 +505,7 @@ local function managed_mining(s, deps, save)
             (remote.command == "complete" and remote.state == "completed") or
             (remote.command == "cancelled" and remote.state == "cancelled")
         if not permitted then self.pause("CMS state does not authorize the requested mining action"); return end
+        active_directive_revision = remote.directive_revision
         if remote.command == "pause" then
             if m.state ~= "paused" then
                 m.state, m.event = "paused", ""
@@ -664,6 +681,8 @@ function M.new(deps)
     end
     self.mining_progress = managed.progress
     self.apply_mining = managed.apply
+    self.acknowledge_mining = managed.acknowledge
+    self.reject_mining_checkpoint = managed.reject_checkpoint
     self.mining_unfinished = managed.unfinished
     function self.observe_gps(x, y, z)
         if x ~= nil and trusted(s.location) then

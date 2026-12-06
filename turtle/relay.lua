@@ -123,7 +123,8 @@ local function exchange()
         role = turtle and "turtle" or "computer", timestamp_ms = os.epoch("utc"),
         gps_status = x and "available" or "unavailable",
         activity = job and ("Wait/report: " .. job.state) or "HTTPS relay idle",
-        job_protocol = 1, rename_protocol = 1, reboot_protocol = 1, boot_id = boot_id
+        job_protocol = 1, rename_protocol = 1, reboot_protocol = 1, boot_id = boot_id,
+        exchange_protocol = 2
     }
     if x then report.position = {x = x, y = y, z = z} end
     if runtime_identity then
@@ -168,6 +169,20 @@ local function exchange()
     local ok, result = pcall(textutils.unserializeJSON, content)
     if not ok or type(result) ~= "table" or type(result.server_time_ms) ~= "number" then
         return nil, "Invalid relay response"
+    end
+    if result.exchange_protocol ~= nil or result.exchange_status ~= nil then
+        if result.exchange_protocol ~= 2 or
+            (result.exchange_status ~= "accepted" and result.exchange_status ~= "rejected") then
+            return nil, "Invalid exchange acceptance status"
+        end
+        if result.exchange_status == "rejected" then
+            local issue = result.exchange_error
+            if type(issue) ~= "table" or (issue.status ~= 400 and issue.status ~= 409) or
+                type(issue.detail) ~= "string" or #issue.detail > 256 or
+                issue.detail:find("[%z\1-\31\127]") then
+                return nil, "Invalid checkpoint rejection detail"
+            end
+        end
     end
     return result
 end
@@ -239,7 +254,16 @@ repeat
     local result, reason = exchange()
     local acknowledge_now = false
     local wait = delay
-    if result then
+    if result and result.exchange_status == "rejected" then
+        local reason = string.sub("Command checkpoint rejected: " .. result.exchange_error.detail, 1, 256)
+        print(os.date("!%H:%M:%S") .. " relay connected; " .. reason)
+        verified_job = false
+        if navigation then
+            navigation.invalidate(reason)
+            if navigation.reject_mining_checkpoint then navigation.reject_mining_checkpoint(reason) end
+        end
+        delay, wait = 10, 10
+    elseif result then
         delay = 1
         wait = delay
         print(os.date("!%H:%M:%S") .. " relay connected")
@@ -325,6 +349,7 @@ repeat
             else print("Expired reboot ignored") end
         end
         if navigation then
+            if navigation.acknowledge_mining then navigation.acknowledge_mining(result.mining) end
             if result.movement_calibration_required then
                 navigation.invalidate("Offline/restart detected; verify coordinates and recalibrate facing")
             end
