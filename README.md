@@ -206,6 +206,9 @@ deposit cycles, but never expands beyond the approved rectangle. Search exhausti
 returns/deposits and pauses rather than claiming a requested quantity was found.
 Finite completion requires every requested quantity newly delivered to home.
 Cancellation also returns and deposits before acknowledgement.
+Return/cancellation takes precedence over unfinished preparation. A late
+preparation report is acknowledged without restarting work, keeping telemetry
+connected while the requested return/deposit completes.
 
 Startup or a relay gap over 35 seconds pauses the retained mission without
 discarding its home/frontier. Use fresh CMS calibration, then Return or Resume.

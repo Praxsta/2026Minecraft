@@ -522,7 +522,7 @@ local function managed_mining(s, deps, save)
             flush()
             return
         end
-        if remote.command == "prepare" or not m.prepared then
+        if remote.command == "prepare" or (remote.command == "work" and not m.prepared) then
             if #m.route ~= 0 then self.pause("Preparation requires verified home"); return end
             if m.state ~= "preparing" then m.state, m.event = "preparing", ""; flush(); return end
             if m.event ~= "prepared" then deposit(true) end
