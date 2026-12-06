@@ -162,8 +162,16 @@ local function array(value, maximum)
     end
     return count == #value
 end
+local catalogue_ores = {}
+for item, ore in pairs({raw_iron = "iron", raw_gold = "gold", raw_copper = "copper",
+    lapis_lazuli = "lapis", coal = "coal", diamond = "diamond", redstone = "redstone",
+    emerald = "emerald"}) do
+    catalogue_ores["minecraft:" .. item] = {"minecraft:" .. ore .. "_ore", "minecraft:deepslate_" .. ore .. "_ore"}
+end
 local function mining_parameters(value)
     if type(value) ~= "table" or (value.search_mode ~= nil and value.search_mode ~= "coverage") or
+        (value.adjacent_ores ~= nil and type(value.adjacent_ores) ~= "boolean") or
+        (value.adjacent_ores and value.search_mode ~= "coverage") or
         not array(value.targets, value.search_mode == "coverage" and 8 or 4) or #value.targets == 0 or
         type(value.area) ~= "table" or not integer(value.area.forward, 1, 32) or
         not integer(value.area.width, 1, 16) or not array(value.reserved_slots, 8) then return false end
@@ -173,6 +181,11 @@ local function mining_parameters(value)
             not integer(target.y, -64, 319) or not (integer(target.quantity, 1, 1000000) or
             (target.quantity == "unlimited" and #value.targets == 1)) then return false end
         seen[target.item] = true
+        if value.adjacent_ores then
+            local ores = catalogue_ores[target.item]
+            if not ores or not integer(target.y, -63, 318) or not array(target.ores, 2) or
+                #target.ores ~= 2 or target.ores[1] ~= ores[1] or target.ores[2] ~= ores[2] then return false end
+        end
     end
     seen = {}
     for _, slot in ipairs(value.reserved_slots) do
@@ -182,12 +195,16 @@ local function mining_parameters(value)
     return true
 end
 local function same_parameters(a, b)
-    if not mining_parameters(a) or not mining_parameters(b) or a.search_mode ~= b.search_mode or #a.targets ~= #b.targets or
+    if not mining_parameters(a) or not mining_parameters(b) or a.search_mode ~= b.search_mode or
+        a.adjacent_ores ~= b.adjacent_ores or #a.targets ~= #b.targets or
         a.area.forward ~= b.area.forward or a.area.width ~= b.area.width or
         #a.reserved_slots ~= #b.reserved_slots then return false end
     for index, target in ipairs(a.targets) do
         local other = b.targets[index]
         if target.item ~= other.item or target.y ~= other.y or target.quantity ~= other.quantity then return false end
+        if a.adjacent_ores then
+            for ore, name in ipairs(target.ores) do if name ~= other.ores[ore] then return false end end
+        end
     end
     for index, slot in ipairs(a.reserved_slots) do if slot ~= b.reserved_slots[index] then return false end end
     return true
@@ -260,6 +277,11 @@ local function managed_mining(s, deps, save)
             (m.execution_lease_id ~= nil and (type(m.execution_lease_id) ~= "string" or
                 #m.execution_lease_id > 128 or not m.execution_lease_id:match("^[%w_:%-]+$"))) or
             not integer(m.cursor, 0, m.parameters.area.forward * m.parameters.area.width) or
+            (m.parameters.adjacent_ores and (not integer(m.survey_cursor, 0,
+                m.parameters.area.forward * m.parameters.area.width) or m.survey_cursor ~= m.cursor or
+                not ({top = true, bottom = true})[m.survey_phase] or not integer(m.survey_repeated, 0, 8))) or
+            (not m.parameters.adjacent_ores and (m.survey_cursor ~= nil or m.survey_phase ~= nil or
+                m.survey_repeated ~= nil)) or
             type(m.route) ~= "string" or #m.route > 1024 or m.route:find("[^NESWUD]") or
             type(m.frontier) ~= "string" or #m.frontier > 1024 or m.frontier:find("[^NESWUD]") or
             type(m.detail) ~= "string" or #m.detail > 256 or type(m.prepared) ~= "boolean" or
@@ -321,22 +343,46 @@ local function managed_mining(s, deps, save)
         end
         return items, counts, occupied, empty, reserved, fingerprints
     end
+    local function reported_counts(value)
+        local result = copy(value)
+        if m.parameters.adjacent_ores then
+            for item, count in pairs(result) do if count == 0 then result[item] = nil end end
+        end
+        return result
+    end
     function self.progress()
         if not m then return nil end
         local items = inventory()
         local keep = 0
         while keep < math.min(#acknowledged_route, #m.route) and
             acknowledged_route:sub(keep + 1, keep + 1) == m.route:sub(keep + 1, keep + 1) do keep = keep + 1 end
+        local route_update = {base_revision = acknowledged_revision or deps.null,
+            keep = keep, append = m.route:sub(keep + 1)}
+        if m.parameters.adjacent_ores and m.state == "paused" and acknowledged_revision == nil then
+            local chunks, index = {}, 1
+            while index <= #route_update.append do
+                local direction, last = route_update.append:sub(index, index), index
+                while last < #route_update.append and route_update.append:sub(last + 1, last + 1) == direction do
+                    last = last + 1
+                end
+                chunks[#chunks + 1] = direction .. tostring(last - index + 1)
+                index = last + 1
+            end
+            local encoded = table.concat(chunks)
+            if #encoded < #route_update.append then
+                route_update.append, route_update.encoding = encoded, "rle"
+            end
+        end
         sent = {revision = m.revision, route = m.route}
         return {id = m.id, state = m.state, revision = m.revision, steps = m.steps,
             detail = m.detail, event = m.event, target_index = m.target_index,
             directive_revision = m.directive_revision,
             execution_lease_id = m.execution_lease_id,
             search_revision = m.search and m.search.revision,
+            survey_cursor = m.survey_cursor,
             cycle_actions = m.cycle_actions, inventory = items,
-            gathered = copy(m.gathered), delivered = copy(m.delivered), owned = copy(m.owned),
-            route_update = {base_revision = acknowledged_revision or deps.null,
-                keep = keep, append = m.route:sub(keep + 1)}}
+            gathered = reported_counts(m.gathered), delivered = reported_counts(m.delivered), owned = reported_counts(m.owned),
+            route_update = route_update}
     end
     function self.status()
         return m and {id = m.id, state = m.state, revision = m.revision, steps = m.steps}
@@ -522,6 +568,39 @@ local function managed_mining(s, deps, save)
         return u >= 1 and u <= m.parameters.area.forward and v >= 0 and v < m.parameters.area.width and
             p.y >= low and p.y <= high
     end
+    local function drill(suffix, side, block, mode, surveying)
+        if not peripheral or type(peripheral.getType) ~= "function" then
+            self.pause("Cannot verify destination peripherals"); return
+        end
+        local verified, device = pcall(peripheral.getType, side)
+        if not verified then self.pause("Cannot verify destination peripherals", true); return end
+        if device then
+            self.pause("Protected inventory/device obstruction: " .. block.name); return
+        end
+        local repeated = surveying and m.survey_repeated or m.repeated
+        if repeated >= 8 then self.pause("Repeated obstruction replenishment; recovery required"); return end
+        local _, before, _, empty = inventory()
+        if not empty then
+            if mode == "excavate" then event("capacity", "Inventory capacity reached; awaiting CMS return")
+            else self.pause("No capacity to clear return obstruction; items retained") end
+            return
+        end
+        turtle.select(empty)
+        action("dig" .. suffix, nil, nil, function()
+            local _, after = inventory()
+            for _, target in ipairs(m.parameters.targets) do
+                local gained = (after[target.item] or 0) - (before[target.item] or 0)
+                if gained > 0 then
+                    m.gathered[target.item] = (m.gathered[target.item] or 0) + gained
+                    m.owned[target.item] = (m.owned[target.item] or 0) + gained
+                elseif gained < 0 then
+                    m.state, m.event, m.detail = "paused", "verification_required", "Inventory changed unexpectedly while digging"
+                end
+            end
+            if surveying then m.survey_repeated = m.survey_repeated + 1
+            else m.repeated = m.repeated + 1 end
+        end, block.name)
+    end
     local function move(direction, mode)
         if direction_heading[direction] and turn_to(direction_heading[direction]) then return end
         local vector = directions[direction]
@@ -541,34 +620,8 @@ local function managed_mining(s, deps, save)
         end
         if not found and block ~= "No block to inspect" then self.pause("Cannot verify destination"); return end
         if found and not fluids[block.name] then
-            if not peripheral or type(peripheral.getType) ~= "function" then
-                self.pause("Cannot verify destination peripherals"); return
-            end
             local side = direction == "U" and "top" or direction == "D" and "bottom" or "front"
-            if peripheral.getType(side) then
-                self.pause("Protected inventory/device obstruction: " .. block.name); return
-            end
-            if m.repeated >= 8 then self.pause("Repeated obstruction replenishment; recovery required"); return end
-            local _, before, _, empty = inventory()
-            if not empty then
-                if mode == "excavate" then event("capacity", "Inventory capacity reached; awaiting CMS return")
-                else self.pause("No capacity to clear return obstruction; items retained") end
-                return
-            end
-            turtle.select(empty)
-            action("dig" .. suffix, nil, nil, function()
-                local _, after = inventory()
-                for _, target in ipairs(m.parameters.targets) do
-                    local gained = (after[target.item] or 0) - (before[target.item] or 0)
-                    if gained > 0 then
-                        m.gathered[target.item] = (m.gathered[target.item] or 0) + gained
-                        m.owned[target.item] = (m.owned[target.item] or 0) + gained
-                    elseif gained < 0 then
-                        m.state, m.event, m.detail = "paused", "verification_required", "Inventory changed unexpectedly while digging"
-                    end
-                end
-                m.repeated = m.repeated + 1
-            end, block.name)
+            drill(suffix, side, block, mode, false)
             return
         end
         local next_route = mode == "return" and m.route:sub(1, -2) or m.route .. direction
@@ -585,6 +638,47 @@ local function managed_mining(s, deps, save)
         return {x = m.home.position.x + f[1] * u - f[2] * row,
             y = m.search and m.search.y or m.parameters.targets[m.target_index].y,
             z = m.home.position.z + f[2] * u + f[1] * row}
+    end
+    local function survey()
+        if active_remote.execution_protocol == 1 and not deps.execution.ready(active_remote, m.steps) then return end
+        local point, p = waypoint(m.survey_cursor), s.location.position
+        if p.x ~= point.x or p.y ~= point.y or p.z ~= point.z then
+            self.pause("Adjacent survey requires current approved waypoint"); return
+        end
+        local suffix = m.survey_phase == "top" and "Up" or "Down"
+        local y = p.y + (m.survey_phase == "top" and 1 or -1)
+        if not integer(y, -64, 319) then self.pause("Adjacent survey dimension boundary reached"); return end
+        local ok, found, block = pcall(turtle["inspect" .. suffix])
+        if not ok or type(found) ~= "boolean" or (found and (type(block) ~= "table" or not registry(block.name))) or
+            (not found and block ~= "No block to inspect") then
+            self.pause("Cannot verify adjacent survey block", true); return
+        end
+        if not peripheral or type(peripheral.getType) ~= "function" then
+            self.pause("Cannot verify adjacent survey peripherals"); return
+        end
+        local verified, device = pcall(peripheral.getType, m.survey_phase)
+        if not verified then self.pause("Cannot verify adjacent survey peripherals", true); return end
+        if device then self.pause("Protected inventory/device in adjacent survey"); return end
+        if active_remote.execution_protocol == 1 and not deps.execution.ready(active_remote, m.steps) then return end
+        local selected = false
+        if found then
+            for _, target in ipairs(m.parameters.targets) do
+                for _, name in ipairs(target.ores) do if name == block.name then selected = true end end
+            end
+        end
+        if selected then
+            drill(suffix, m.survey_phase, block, "excavate", true)
+            return
+        end
+        m.survey_repeated = 0
+        if m.survey_phase == "top" then m.survey_phase = "bottom"
+        else
+            m.survey_phase = "top"
+            m.cursor, m.survey_cursor = m.cursor + 1, m.survey_cursor + 1
+        end
+        flush()
+        -- Report the completed stationary endpoint before any leased movement can leave it.
+        if m.survey_phase == "top" and deps.execution then deps.execution.stop() end
     end
     local function deposit(preparing)
         if turn_to(m.home.heading) then return end
@@ -673,6 +767,9 @@ local function managed_mining(s, deps, save)
                 gathered = {}, delivered = {}, owned = {}, reserved = {}, prepared = false, repeated = 0,
                 search = copy(remote.search)}
             m.directive_revision = remote.directive_revision
+            if m.parameters.adjacent_ores then
+                m.survey_cursor, m.survey_phase, m.survey_repeated = 0, "top", 0
+            end
             active_directive_revision = remote.directive_revision
             s.managed = m
             for _, target in ipairs(m.parameters.targets) do
@@ -779,10 +876,17 @@ local function managed_mining(s, deps, save)
             not same_search(remote.search, m.search) then
             self.pause("CMS changed an existing search pass; refusing movement"); return
         end
+        if m.parameters.adjacent_ores and (remote.search.revision < m.search.revision or
+            (remote.search.revision == m.search.revision and remote.target_index ~= m.target_index)) then
+            self.pause("CMS changed or replayed an existing survey pass; refusing movement"); return
+        end
         if remote.target_index ~= m.target_index or (m.search and remote.search.revision ~= m.search.revision) then
             if #m.route ~= 0 or not same(s.location, m.home) then self.pause("Resource change requires home"); return end
             m.target_index, m.cursor, m.frontier = remote.target_index, 0, ""
             m.search = copy(remote.search)
+            if m.parameters.adjacent_ores then
+                m.survey_cursor, m.survey_phase, m.survey_repeated = 0, "top", 0
+            end
         end
         if m.state ~= "working" then
             if m.state == "at_home" then m.cycle_actions = 0 end
@@ -820,7 +924,14 @@ local function managed_mining(s, deps, save)
             local covered, before = {}, m.cursor
             for _, index in ipairs(m.search.covered) do covered[index] = true end
             while covered[m.cursor] do m.cursor = m.cursor + 1 end
-            if m.cursor ~= before then flush(); return end
+            if m.cursor ~= before then
+                if m.parameters.adjacent_ores then
+                    m.survey_cursor, m.survey_phase, m.survey_repeated = m.cursor, "top", 0
+                end
+                flush()
+                if m.parameters.adjacent_ores and deps.execution then deps.execution.stop() end
+                return
+            end
         end
         if m.cursor >= m.parameters.area.forward * m.parameters.area.width then
             event("search_exhausted", "Approved search area exhausted; awaiting CMS return"); return
@@ -831,6 +942,7 @@ local function managed_mining(s, deps, save)
             destination = {x = m.home.position.x + f[1], y = m.search.y, z = m.home.position.z + f[2]}
         end
         if p.x == destination.x and p.y == destination.y and p.z == destination.z then
+            if m.parameters.adjacent_ores then survey(); return end
             m.cursor = m.cursor + 1
             flush()
             return

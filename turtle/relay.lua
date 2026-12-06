@@ -146,6 +146,7 @@ local function snapshot()
         if navigation.mining_progress then
             report.mining_protocol = 1
             report.mining_search_protocol = 1
+            report.mining_survey_protocol = 1
         end
     end
     if turtle then

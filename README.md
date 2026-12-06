@@ -182,6 +182,27 @@ through portals. Custom item IDs do not authorize digging unknown modded blocks.
 The private catalog's recommendations are installed vanilla worldgen baselines,
 not guaranteed deposits or a comprehensive ATM10 resource map.
 
+Optional managed `adjacent_ores:true` surveys the block above and below each
+traversal waypoint, extracting only the selected catalogue ore IDs. It requires
+`mining_survey_protocol:1`, matching coordinator support, and explicit approval
+for Y +/-1 inside the unchanged rectangle (center Y -63..318). The turtle stays
+on its path: no vertical detours, vein following or shaft/home surveys.
+Gravel, bedrock, liquids and other non-ore blocks are not optional dig targets.
+After removing an ore, the face is reinspected; falling non-ore filler ends that
+face rather than causing an unbounded gravel-clearing loop.
+The current catalogue recognises vanilla/deepslate variants, not every modded ore.
+Adjacent actions retain peripheral checks, measured drops, journalled intent,
+capacity/return reserves and cancellation between actions.
+Both faces must finish before `survey_cursor` advances. Incomplete-face progress
+survives capacity returns and recovery. Separate per-resource/ore-mapping survey
+coverage means previously visited tunnels can still be surveyed; visiting a cell
+alone never certifies its roof/floor. Normal mining without this opt-in is unchanged.
+Adjacent wire reports omit zero accounting entries and compact long paused
+full-route snapshots with bounded run-length encoding when shorter. Journalled
+routes/counts remain unchanged; the matching coordinator canonicalizes and
+validates the original route. This preserves the4KiB HTTP upload budget during
+reconnect without increasing the server's limit or weakening recovery checks.
+
 Both the diamond pickaxe and `advancedperipherals:chunk_controller` must remain
 equipped. Nonreserved carried items are deposited during preparation, not counted
 as newly gathered resources. Reserved supply slots are preserved and monitored;
