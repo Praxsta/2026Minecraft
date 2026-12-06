@@ -85,9 +85,50 @@ function M.save(path, value)
     fs.move(path .. ".tmp", path)
     -- Retain the previous pointer as a boot fallback.
 end
+function M.prune(hash, incoming)
+    if not fs.exists("/relay-releases") then return end
+    local keep = {}
+    if incoming then keep[incoming] = true end
+    for _, path in ipairs({"/relay-active.json", "/relay-active.json.bak"}) do
+        if fs.exists(path) then
+            local ok, pointer = pcall(textutils.unserializeJSON, M.read(path, 8192))
+            if not ok or type(pointer) ~= "table" or pointer.schema_version ~= 1 or not M.version(pointer.version) then
+                fail("Invalid active/rollback pointer; refusing release cleanup")
+            end
+            keep[pointer.version] = true
+        end
+    end
+    for _, version in ipairs(fs.list("/relay-releases")) do
+        local directory = "/relay-releases/" .. version
+        if M.version(version) and not keep[version] and fs.isDir(directory) then
+            local ok = pcall(function()
+                local manifest = textutils.unserializeJSON(M.read(directory .. "/manifest.json", 8192))
+                if type(manifest) ~= "table" or manifest.schema_version ~= 1 or manifest.version ~= version or
+                    type(manifest.files) ~= "table" then fail("Unverified old release") end
+                local count = 0
+                for name, metadata in pairs(manifest.files) do
+                    if not allowed[name] or type(metadata) ~= "table" or type(metadata.bytes) ~= "number" or
+                        metadata.bytes % 1 ~= 0 or metadata.bytes < 1 or metadata.bytes > 131072 or
+                        type(metadata.sha256) ~= "string" or not metadata.sha256:match("^[0-9a-f]+$") or
+                        #metadata.sha256 ~= 64 then fail("Unverified old release file") end
+                    M.verify(name, M.read(directory .. "/" .. name, 131072), metadata, hash)
+                    sleep(0)
+                    count = count + 1
+                end
+                if count < 3 or count > 5 then fail("Unrecognized old release") end
+                for _, name in ipairs(fs.list(directory)) do
+                    if name ~= "manifest.json" and not manifest.files[name] then fail("Unmanaged files in old release") end
+                end
+            end)
+            if ok then fs.delete(directory)
+            else print("Release cleanup retained unverified directory: " .. version) end
+        end
+    end
+end
 function M.stage(m, hash)
     M.validate(m)
     fs.makeDir("/relay-releases")
+    M.prune(hash, m.version)
     local directory = "/relay-releases/" .. m.version
     -- A release already on disk is immutable. Reverify instead of replacing running files.
     if fs.exists(directory) then
@@ -200,6 +241,7 @@ function M.new(deps)
                 fail("Update identity changed; refusing it")
             end
             if remote.state == "completed" or remote.state == "failed" or remote.state == "expired" then
+                if remote.state == "completed" and journal.phase == "resumed" then M.prune(deps.hash) end
                 journal.phase = "confirmed"; save(); return false
             end
             if journal.phase ~= "prepared" then return false end

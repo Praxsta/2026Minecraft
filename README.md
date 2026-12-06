@@ -172,7 +172,7 @@ the matching backend before using this capability; publishing runtime files does
 not deploy the Azure Function App or update an enrolled turtle.
 
 The CMS reuses established coordinates/facing and saves an immutable home.
-Choose up to four item IDs, explicit Y levels and delivered quantities, plus an
+Choose up to eight item IDs in coverage mode, explicit Y levels and delivered quantities, plus an
 approved rectangle extending forward and to the right of the home heading.
 The first release supports the Overworld only, with Y -64 through 319, forward
 extent 1-32 blocks and width 1-16 blocks. The turtle first moves beside the home
@@ -366,7 +366,15 @@ delete/move interruption window. Later updates never replace the stable launcher
 
 Root `relay.lua` becomes a stable launcher for the release selected by private
 `relay-active.json`. Executables live under `relay-releases/<commit>/`; modules
-load from that same directory. The runtime advertises its installed commit/date
+load from that same directory.
+
+Every update prunes verified obsolete release directories before staging and after
+successful new-runtime confirmation. Active and rollback releases are retained;
+private configuration, navigation/job/update journals and unmanaged/unverified
+directories are never deleted. Unverified directories are explicitly reported as
+retained. This prevents repeated deployment from filling the turtle's computer disk.
+
+The runtime advertises its installed commit/date
 and update capability. In the private dashboard, **Update runtime** requires
 confirmation and an idle device, verifies the complete new release, switches the
 active pointer and restarts. Completion requires the target commit reporting
