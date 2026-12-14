@@ -163,27 +163,34 @@ local function array(value, maximum)
     return count == #value
 end
 local catalogue_ores = {}
+local discard_whitelist = {}
+for name in string.gmatch("cobblestone cobbled_deepslate stone deepslate dirt gravel granite diorite andesite", "%S+") do
+    discard_whitelist["minecraft:" .. name] = true
+end
 for item, ore in pairs({raw_iron = "iron", raw_gold = "gold", raw_copper = "copper",
     lapis_lazuli = "lapis", coal = "coal", diamond = "diamond", redstone = "redstone",
     emerald = "emerald"}) do
     catalogue_ores["minecraft:" .. item] = {"minecraft:" .. ore .. "_ore", "minecraft:deepslate_" .. ore .. "_ore"}
 end
 local function mining_parameters(value)
-    if type(value) ~= "table" or (value.search_mode ~= nil and value.search_mode ~= "coverage") or
+    if type(value) ~= "table" or (value.search_mode ~= nil and value.search_mode ~= "coverage" and value.search_mode ~= "geo") or
         (value.adjacent_ores ~= nil and type(value.adjacent_ores) ~= "boolean") or
         (value.adjacent_ores and value.search_mode ~= "coverage") or
-        not array(value.targets, value.search_mode == "coverage" and 8 or 4) or #value.targets == 0 or
+        not array(value.targets, value.search_mode and 8 or 4) or #value.targets == 0 or
         type(value.area) ~= "table" or not integer(value.area.forward, 1, 32) or
         not integer(value.area.width, 1, 16) or not array(value.reserved_slots, 8) then return false end
+    if value.overall_area ~= nil and (not value.search_mode or type(value.overall_area) ~= "table" or
+        not integer(value.overall_area.forward, value.area.forward, 600) or
+        not integer(value.overall_area.width, value.area.width, 600)) then return false end
     local seen = {}
     for _, target in ipairs(value.targets) do
         if type(target) ~= "table" or not registry(target.item) or seen[target.item] or
             not integer(target.y, -64, 319) or not (integer(target.quantity, 1, 1000000) or
             (target.quantity == "unlimited" and #value.targets == 1)) then return false end
         seen[target.item] = true
-        if value.adjacent_ores then
+        if value.adjacent_ores or value.search_mode == "geo" then
             local ores = catalogue_ores[target.item]
-            if not ores or not integer(target.y, -63, 318) or not array(target.ores, 2) or
+            if not ores or (value.adjacent_ores and not integer(target.y, -63, 318)) or not array(target.ores, 2) or
                 #target.ores ~= 2 or target.ores[1] ~= ores[1] or target.ores[2] ~= ores[2] then return false end
         end
     end
@@ -192,6 +199,19 @@ local function mining_parameters(value)
         if not integer(slot, 1, 16) or seen[slot] then return false end
         seen[slot] = true
     end
+    if value.search_mode == "geo" then
+        if type(value.geo) ~= "table" or not integer(value.geo.radius, 1, 8) or
+            not integer(value.geo.swap_slot, 1, 16) or seen[value.geo.swap_slot] then return false end
+    elseif value.geo ~= nil then return false end
+    if value.discard_items ~= nil then
+        if not array(value.discard_items, 9) then return false end
+        local items = {}
+        for _, item in ipairs(value.discard_items) do
+            if not discard_whitelist[item] or items[item] then return false end
+            for _, target in ipairs(value.targets) do if target.item == item then return false end end
+            items[item] = true
+        end
+    end
     return true
 end
 local function same_parameters(a, b)
@@ -199,21 +219,44 @@ local function same_parameters(a, b)
         a.adjacent_ores ~= b.adjacent_ores or #a.targets ~= #b.targets or
         a.area.forward ~= b.area.forward or a.area.width ~= b.area.width or
         #a.reserved_slots ~= #b.reserved_slots then return false end
+    if (a.overall_area == nil) ~= (b.overall_area == nil) or
+        (a.overall_area and (a.overall_area.forward ~= b.overall_area.forward or
+            a.overall_area.width ~= b.overall_area.width)) then return false end
     for index, target in ipairs(a.targets) do
         local other = b.targets[index]
         if target.item ~= other.item or target.y ~= other.y or target.quantity ~= other.quantity then return false end
-        if a.adjacent_ores then
+        if a.adjacent_ores or a.search_mode == "geo" then
             for ore, name in ipairs(target.ores) do if name ~= other.ores[ore] then return false end end
         end
     end
     for index, slot in ipairs(a.reserved_slots) do if slot ~= b.reserved_slots[index] then return false end end
+    if a.geo and (a.geo.radius ~= b.geo.radius or a.geo.swap_slot ~= b.geo.swap_slot) then return false end
+    if (a.discard_items == nil) ~= (b.discard_items == nil) then return false end
+    if a.discard_items then
+        if #a.discard_items ~= #b.discard_items then return false end
+        for index, item in ipairs(a.discard_items) do if item ~= b.discard_items[index] then return false end end
+    end
     return true
 end
+local function work_area(parameters, search)
+    return parameters.overall_area and search.window or parameters.area
+end
+local function route_limit(parameters) return parameters.overall_area and 4096 or 1024 end
+local function cycle_limit(parameters) return parameters.overall_area and 131072 or 16384 end
 local function search_valid(parameters, value)
-    if parameters.search_mode ~= "coverage" then return value == nil end
-    if type(value) ~= "table" or not integer(value.revision, 1, 8) or
+    if not parameters.search_mode then return value == nil end
+    if type(value) ~= "table" then return false end
+    if parameters.overall_area then
+        local w = value.window
+        if type(w) ~= "table" or not integer(w.forward_offset, 0, 599) or not integer(w.right_offset, 0, 599) or
+            not integer(w.forward, 1, parameters.area.forward) or not integer(w.width, 1, parameters.area.width) or
+            w.forward_offset + w.forward > parameters.overall_area.forward or
+            w.right_offset + w.width > parameters.overall_area.width then return false end
+    elseif value.window ~= nil then return false end
+    local area = work_area(parameters, value)
+    if not integer(value.revision, 1, parameters.overall_area and 2000000 or 8) or
         not integer(value.y, -64, 319) or not array(value.targets, 8) or #value.targets == 0 or
-        not array(value.covered, parameters.area.forward * parameters.area.width) then return false end
+        not array(value.covered, area.forward * area.width) then return false end
     local seen = {}
     for _, index in ipairs(value.targets) do
         if not integer(index, 1, #parameters.targets) or seen[index] or
@@ -224,14 +267,21 @@ local function search_valid(parameters, value)
         if (target.y == value.y) ~= (seen[index] == true) then return false end
     end
     seen = {}
+    if parameters.search_mode == "geo" and #value.covered ~= 0 then return false end
     for _, index in ipairs(value.covered) do
-        if not integer(index, 0, parameters.area.forward * parameters.area.width - 1) or seen[index] then return false end
+        if not integer(index, 0, area.forward * area.width - 1) or seen[index] then return false end
         seen[index] = true
     end
     return true
 end
 local function same_search(a, b)
     if a.revision ~= b.revision or a.y ~= b.y or #a.targets ~= #b.targets or #a.covered ~= #b.covered then return false end
+    if (a.window == nil) ~= (b.window == nil) then return false end
+    if a.window then
+        for _, key in ipairs({"forward_offset", "right_offset", "forward", "width"}) do
+            if a.window[key] ~= b.window[key] then return false end
+        end
+    end
     for index, value in ipairs(a.targets) do if value ~= b.targets[index] then return false end end
     for index, value in ipairs(a.covered) do if value ~= b.covered[index] then return false end end
     return true
@@ -272,29 +322,74 @@ local function managed_mining(s, deps, save)
             not location(m.home) or m.home.dimension ~= "minecraft:overworld" or
             not mining_states[m.state] or not mining_events[m.event] or
             not integer(m.revision, 0, 2000000000) or not integer(m.steps, 0, 2000000000) or
-            not integer(m.cycle_actions, 0, 16384) or not integer(m.target_index, 1, #m.parameters.targets) or
+            not integer(m.cycle_actions, 0, cycle_limit(m.parameters)) or not integer(m.target_index, 1, #m.parameters.targets) or
             (m.directive_revision ~= nil and not integer(m.directive_revision, 1, 2000000000)) or
             (m.execution_lease_id ~= nil and (type(m.execution_lease_id) ~= "string" or
                 #m.execution_lease_id > 128 or not m.execution_lease_id:match("^[%w_:%-]+$"))) or
-            not integer(m.cursor, 0, m.parameters.area.forward * m.parameters.area.width) or
+            not integer(m.cursor, 0, work_area(m.parameters, m.search).forward * work_area(m.parameters, m.search).width) or
             (m.parameters.adjacent_ores and (not integer(m.survey_cursor, 0,
-                m.parameters.area.forward * m.parameters.area.width) or m.survey_cursor ~= m.cursor or
+                work_area(m.parameters, m.search).forward * work_area(m.parameters, m.search).width) or m.survey_cursor ~= m.cursor or
                 not ({top = true, bottom = true})[m.survey_phase] or not integer(m.survey_repeated, 0, 8))) or
             (not m.parameters.adjacent_ores and (m.survey_cursor ~= nil or m.survey_phase ~= nil or
                 m.survey_repeated ~= nil)) or
-            type(m.route) ~= "string" or #m.route > 1024 or m.route:find("[^NESWUD]") or
-            type(m.frontier) ~= "string" or #m.frontier > 1024 or m.frontier:find("[^NESWUD]") or
+            type(m.route) ~= "string" or #m.route > route_limit(m.parameters) or m.route:find("[^NESWUD]") or
+            type(m.frontier) ~= "string" or #m.frontier > route_limit(m.parameters) or m.frontier:find("[^NESWUD]") or
             type(m.detail) ~= "string" or #m.detail > 256 or type(m.prepared) ~= "boolean" or
             not integer(m.repeated, 0, 8) or type(m.reserved) ~= "table" or
             not counts_valid(m.gathered, m.parameters.targets) or
             not counts_valid(m.delivered, m.parameters.targets) or
             not counts_valid(m.owned, m.parameters.targets) then invalid() end
+        if m.parameters.search_mode == "geo" then
+            if not integer(m.geo_cursor, 0, work_area(m.parameters, m.search).forward * work_area(m.parameters, m.search).width) or
+                m.geo_cursor ~= m.cursor or not integer(m.scan_revision, 0, 2000000000) or
+                not array(m.scan_candidates, 8) or not array(m.geo_pending, 8) or not integer(m.geo_attempts, 0, 8) or
+                not ({scan = true, extract = true, back = true})[m.geo_phase] or
+                type(m.geo_detour) ~= "string" or #m.geo_detour > route_limit(m.parameters) or m.geo_detour:find("[^NESWUD]") then invalid() end
+            if m.scan_origin and (not integer(m.scan_origin.x, -30000000, 30000000) or
+                not integer(m.scan_origin.y, -64, 319) or not integer(m.scan_origin.z, -30000000, 30000000)) then invalid() end
+            if (m.scan_revision == 0) ~= (m.scan_origin == nil) or
+                (m.scan_revision == 0 and (#m.scan_candidates ~= 0 or #m.geo_pending ~= 0)) or
+                (m.scan_origin and m.scan_origin.y ~= m.search.y) then invalid() end
+            local allowed = {}
+            for _, index in ipairs(m.search.targets) do allowed[m.parameters.targets[index].item] = true end
+            local function inside(p)
+                local f = headings[m.home.heading]
+                local dx, dz = p.x - m.home.position.x, p.z - m.home.position.z
+                local u, v = dx * f[1] + dz * f[2], dx * -f[2] + dz * f[1]
+                local area = m.parameters.overall_area or m.parameters.area
+                return u >= 1 and u <= area.forward and v >= 0 and v < area.width
+            end
+            if m.scan_origin and not inside(m.scan_origin) then invalid() end
+            for _, candidate in ipairs(m.scan_candidates) do
+                if type(candidate) ~= "table" or not allowed[candidate.item] or not m.scan_origin or
+                    not integer(candidate.x, m.scan_origin.x - m.parameters.geo.radius, m.scan_origin.x + m.parameters.geo.radius) or
+                    not integer(candidate.z, m.scan_origin.z - m.parameters.geo.radius, m.scan_origin.z + m.parameters.geo.radius) or
+                    not integer(candidate.y, math.max(-64, m.scan_origin.y - m.parameters.geo.radius),
+                        math.min(319, m.scan_origin.y + m.parameters.geo.radius)) or not inside(candidate) then invalid() end
+            end
+            for _, candidate in ipairs(m.geo_pending) do
+                local found = false
+                for _, scanned in ipairs(m.scan_candidates) do
+                    if type(candidate) == "table" and candidate.item == scanned.item and candidate.x == scanned.x and
+                        candidate.y == scanned.y and candidate.z == scanned.z then found = true end
+                end
+                if not found then invalid() end
+            end
+        elseif m.geo_cursor ~= nil or m.scan_revision ~= nil or m.scan_candidates ~= nil or m.scan_origin ~= nil then invalid() end
+        if m.parameters.discard_items then
+            if type(m.discarded) ~= "table" then invalid() end
+            local allowed = {}
+            for _, item in ipairs(m.parameters.discard_items) do allowed[item] = true end
+            for item, count in pairs(m.discarded) do
+                if not allowed[item] or not integer(count, 1, 2000000000) then invalid() end
+            end
+        elseif m.discarded ~= nil then invalid() end
         for _, target in ipairs(m.parameters.targets) do
             if (m.delivered[target.item] or 0) + (m.owned[target.item] or 0) >
                 (m.gathered[target.item] or 0) then invalid() end
         end
         local allowed_slots = {}
-        for _, slot in ipairs(m.parameters.reserved_slots) do allowed_slots[tostring(slot)] = true end
+        for _, slot in ipairs(m.parameters.reserved_slots) do allowed_slots[string.format("%.0f", slot)] = true end
         for slot, item in pairs(m.reserved) do
             if not allowed_slots[slot] or type(item) ~= "table" or item.slot ~= tonumber(slot) or
                 not registry(item.item) or not integer(item.count, 1, 64) then invalid() end
@@ -328,6 +423,7 @@ local function managed_mining(s, deps, save)
         local items, counts, occupied, empty = {}, {}, 0, nil
         local reserved, fingerprints = {}, {}
         for _, slot in ipairs(m.parameters.reserved_slots) do reserved[slot] = true end
+        if m.parameters.geo then reserved[m.parameters.geo.swap_slot] = true end
         for slot = 1, 16 do
             local item = turtle.getItemDetail(slot)
             if item then
@@ -345,7 +441,7 @@ local function managed_mining(s, deps, save)
     end
     local function reported_counts(value)
         local result = copy(value)
-        if m.parameters.adjacent_ores then
+        if m.parameters.overall_area or m.parameters.adjacent_ores or m.parameters.search_mode == "geo" or m.parameters.discard_items then
             for item, count in pairs(result) do if count == 0 then result[item] = nil end end
         end
         return result
@@ -358,7 +454,8 @@ local function managed_mining(s, deps, save)
             acknowledged_route:sub(keep + 1, keep + 1) == m.route:sub(keep + 1, keep + 1) do keep = keep + 1 end
         local route_update = {base_revision = acknowledged_revision or deps.null,
             keep = keep, append = m.route:sub(keep + 1)}
-        if m.parameters.adjacent_ores and m.state == "paused" and acknowledged_revision == nil then
+        if (m.parameters.overall_area or m.parameters.adjacent_ores or m.parameters.search_mode == "geo" or m.parameters.discard_items) and
+            m.state == "paused" and acknowledged_revision == nil then
             local chunks, index = {}, 1
             while index <= #route_update.append do
                 local direction, last = route_update.append:sub(index, index), index
@@ -380,6 +477,9 @@ local function managed_mining(s, deps, save)
             execution_lease_id = m.execution_lease_id,
             search_revision = m.search and m.search.revision,
             survey_cursor = m.survey_cursor,
+            geo_cursor = m.geo_cursor, scan_revision = m.scan_revision,
+            scan_origin = copy(m.scan_origin), scan_candidates = copy(m.scan_candidates),
+            discarded = copy(m.discarded),
             cycle_actions = m.cycle_actions, inventory = items,
             gathered = reported_counts(m.gathered), delivered = reported_counts(m.delivered), owned = reported_counts(m.owned),
             route_update = route_update}
@@ -401,7 +501,19 @@ local function managed_mining(s, deps, save)
     function self.intent_valid(intent)
         if not m or intent.id ~= m.id or type(intent.action) ~= "string" or not
             ({forward = true, up = true, down = true, turnLeft = true, turnRight = true,
-                dig = true, digUp = true, digDown = true, dropDown = true, transferTo = true})[intent.action] then return false end
+                dig = true, digUp = true, digDown = true, dropDown = true, transferTo = true,
+                equipLeft = true, equipRight = true, scanBlocks = true})[intent.action] then return false end
+        if intent.action == "equipLeft" or intent.action == "equipRight" then
+            if not m.parameters.geo or intent.source_slot ~= m.parameters.geo.swap_slot or
+                not ((intent.equip_before == "minecraft:diamond_pickaxe" and
+                    intent.equip_after == "advancedperipherals:geo_scanner") or
+                    (intent.equip_before == "advancedperipherals:geo_scanner" and
+                    intent.equip_after == "minecraft:diamond_pickaxe")) or
+                not same(intent.from, intent.to) or intent.route_after ~= m.route then return false end
+        end
+        if intent.action == "scanBlocks" and (not m.parameters.geo or not array(intent.arguments, 1) or
+            #intent.arguments ~= 1 or intent.arguments[1] ~= m.parameters.geo.radius or
+            not same(intent.from, intent.to) or intent.route_after ~= m.route) then return false end
         if intent.action == "transferTo" then
             if not integer(intent.source_slot, 1, 16) or not array(intent.arguments, 2) or
                 #intent.arguments ~= 2 or not integer(intent.arguments[1], 1, 16) or
@@ -409,24 +521,40 @@ local function managed_mining(s, deps, save)
             for _, slot in ipairs(m.parameters.reserved_slots) do
                 if slot == intent.source_slot or slot == intent.arguments[1] then return false end
             end
+            if m.parameters.geo and (m.parameters.geo.swap_slot == intent.source_slot or
+                m.parameters.geo.swap_slot == intent.arguments[1]) then return false end
         end
         return location(intent.from) and location(intent.to) and
-            type(intent.route_after) == "string" and #intent.route_after <= 1024 and
+            type(intent.route_after) == "string" and #intent.route_after <= route_limit(m.parameters) and
             not intent.route_after:find("[^NESWUD]")
     end
     function self.recalibrate(value)
         if not self.unfinished() then return true end
         local intent = s.intent
         if intent and intent.id == m.id then
-            if intent.action:find("^dig") or intent.action == "dropDown" or intent.action == "transferTo" then
+            if intent.action == "equipLeft" or intent.action == "equipRight" then
+                local equipped = turtle[intent.action == "equipLeft" and "getEquippedLeft" or "getEquippedRight"]()
+                local item = turtle.getItemDetail(intent.source_slot)
+                if not same(value, intent.from) or not equipped or not item or item.count ~= 1 or
+                    not ((equipped.name == intent.equip_before and item.name == intent.equip_after) or
+                        (equipped.name == intent.equip_after and item.name == intent.equip_before)) then
+                    return false, "Interrupted equipment swap needs equipment/slot reconciliation"
+                end
+                if equipped.name == intent.equip_after then
+                    m.steps, m.cycle_actions = m.steps + 1, m.cycle_actions + 1
+                end
+                s.intent = nil
+            elseif intent.action:find("^dig") or intent.action == "dropDown" or intent.action == "transferTo" or
+                intent.action == "scanBlocks" then
                 return false, "Interrupted inventory action; item accounting needs reconciliation, not just coordinates"
-            end
-            if same(value, intent.to) then m.route = intent.route_after
+            elseif same(value, intent.to) then m.route = intent.route_after
             elseif not same(value, intent.from) then
                 return false, "Confirmed location does not match either interrupted-action outcome"
             end
-            m.steps, m.cycle_actions = m.steps + 1, m.cycle_actions + 1
-            s.intent = nil
+            if s.intent then
+                m.steps, m.cycle_actions = m.steps + 1, m.cycle_actions + 1
+                s.intent = nil
+            end
         elseif not same_position(route_end(m.home, m.route), value) then
             return false, "Confirmed coordinates disagree with retained return route; refusing to redefine home"
         end
@@ -441,7 +569,17 @@ local function managed_mining(s, deps, save)
     end
     local function prerequisites()
         local left, right = equipment()
-        if left ~= "minecraft:diamond_pickaxe" and right ~= "minecraft:diamond_pickaxe" then
+        local geo = m.parameters.geo
+        local item = geo and turtle.getItemDetail(geo.swap_slot)
+        if geo and (not item or item.count ~= 1 or
+            not ((left == "minecraft:diamond_pickaxe" or right == "minecraft:diamond_pickaxe") and
+                item.name == "advancedperipherals:geo_scanner" or
+                (left == "advancedperipherals:geo_scanner" or right == "advancedperipherals:geo_scanner") and
+                item.name == "minecraft:diamond_pickaxe")) then
+            self.pause("Geo swap slot must contain exactly one complementary scanner/pickaxe"); return false
+        end
+        if left ~= "minecraft:diamond_pickaxe" and right ~= "minecraft:diamond_pickaxe" and
+            not (geo and (left == "advancedperipherals:geo_scanner" or right == "advancedperipherals:geo_scanner")) then
             self.pause("Equipped diamond pickaxe required"); return false
         end
         if left ~= "advancedperipherals:chunk_controller" and right ~= "advancedperipherals:chunk_controller" then
@@ -467,8 +605,8 @@ local function managed_mining(s, deps, save)
         end
         return true, value
     end
-    local function action(name, next_location, next_route, success, obstruction, arguments)
-        if m.cycle_actions >= 16384 or m.steps >= 1999999999 then
+    local function action(name, next_location, next_route, success, obstruction, arguments, execute)
+        if m.cycle_actions >= cycle_limit(m.parameters) or m.steps >= 1999999999 then
             self.pause("Action budget exhausted; operator recovery required"); return
         end
         local leased = active_remote.execution_protocol == 1 and
@@ -479,6 +617,17 @@ local function managed_mining(s, deps, save)
         if arguments then
             s.intent.source_slot, s.intent.arguments = turtle.getSelectedSlot(), copy(arguments)
         end
+        if name == "equipLeft" or name == "equipRight" then
+            s.intent.source_slot = turtle.getSelectedSlot()
+            local left, right = equipment()
+            s.intent.equip_before = name == "equipLeft" and left or right
+            s.intent.equip_after = turtle.getItemDetail(s.intent.source_slot).name
+        end
+        if name == "dropDown" and m.state == "working" and m.parameters.discard_items then
+            local item = turtle.getItemDetail(turtle.getSelectedSlot())
+            s.intent.source_slot, s.intent.discard_item, s.intent.discard_before =
+                turtle.getSelectedSlot(), item.name, item.count
+        end
         save()
         local lease_id = leased and deps.execution.take(active_remote, m.steps) or nil
         if leased and not lease_id then
@@ -487,7 +636,7 @@ local function managed_mining(s, deps, save)
             return
         end
         m.execution_lease_id = lease_id
-        local ok, result, reason = pcall(turtle[name], table.unpack(arguments or {}))
+        local ok, result, reason = pcall(execute or turtle[name], table.unpack(arguments or {}))
         if not ok then
             s.location.confidence = "uncertain"
             self.pause("Interrupted physical action; verify outcome before recovery", true)
@@ -509,6 +658,52 @@ local function managed_mining(s, deps, save)
         s.intent = nil
         flush()
         if m.state == "paused" and deps.execution then deps.execution.stop() end
+    end
+    local function equip(wanted)
+        if not m.parameters.geo then return false end
+        local left, right = equipment()
+        if left == wanted or right == wanted then return false end
+        local side = left == "advancedperipherals:chunk_controller" and "Right" or "Left"
+        local item = turtle.getItemDetail(m.parameters.geo.swap_slot)
+        if not item or item.count ~= 1 or item.name ~= wanted then
+            self.pause("Cannot verify complementary geo tool"); return true
+        end
+        turtle.select(m.parameters.geo.swap_slot)
+        action("equip" .. side, nil, nil, function()
+            local a, b = equipment()
+            local stored = turtle.getItemDetail(m.parameters.geo.swap_slot)
+            local old = wanted == "minecraft:diamond_pickaxe" and "advancedperipherals:geo_scanner" or "minecraft:diamond_pickaxe"
+            if (side == "Left" and a or b) ~= wanted or not stored or stored.count ~= 1 or stored.name ~= old then
+                m.state, m.event, m.detail = "paused", "verification_required", "Equipment swap outcome inconsistent"
+            end
+        end)
+        return true
+    end
+    local function discard()
+        if not m.parameters.discard_items or #m.route == 0 then return false end
+        local items, _, _, _, reserved, fingerprints = inventory()
+        local allowed = {}
+        for _, item in ipairs(m.parameters.discard_items) do allowed[item] = true end
+        for _, target in ipairs(m.parameters.targets) do allowed[target.item] = nil end
+        for _, item in ipairs(items) do
+            if allowed[item.item] and not reserved[item.slot] and not fingerprints[item.slot] then
+                if not peripheral or type(peripheral.getType) ~= "function" then
+                    self.pause("Cannot verify discard face"); return true
+                end
+                local ok, device = pcall(peripheral.getType, "bottom")
+                if not ok then self.pause("Cannot verify discard face", true); return true end
+                if device then return false end
+                turtle.select(item.slot)
+                action("dropDown", nil, nil, function()
+                    local moved = item.count - turtle.getItemCount(item.slot)
+                    if moved <= 0 or moved > item.count or (m.discarded[item.item] or 0) + moved > 2000000000 then
+                        m.state, m.event, m.detail = "paused", "verification_required", "Discard outcome requires accounting reconciliation"
+                    else m.discarded[item.item] = (m.discarded[item.item] or 0) + moved end
+                end, item.item, {item.count})
+                return true
+            end
+        end
+        return false
     end
     local function compact_inventory()
         local items, before, _, _, reserved, fingerprints = inventory()
@@ -565,7 +760,9 @@ local function managed_mining(s, deps, save)
         if u == 0 and v == 0 then return p.y == m.home.position.y end
         local low, high = m.home.position.y, m.home.position.y
         for _, target in ipairs(m.parameters.targets) do low, high = math.min(low, target.y), math.max(high, target.y) end
-        return u >= 1 and u <= m.parameters.area.forward and v >= 0 and v < m.parameters.area.width and
+        if m.parameters.geo then low, high = math.max(-64, low - m.parameters.geo.radius), math.min(319, high + m.parameters.geo.radius) end
+        local area = m.parameters.overall_area or m.parameters.area
+        return u >= 1 and u <= area.forward and v >= 0 and v < area.width and
             p.y >= low and p.y <= high
     end
     local function drill(suffix, side, block, mode, surveying)
@@ -602,6 +799,7 @@ local function managed_mining(s, deps, save)
         end, block.name)
     end
     local function move(direction, mode)
+        if equip("minecraft:diamond_pickaxe") then return end
         if direction_heading[direction] and turn_to(direction_heading[direction]) then return end
         local vector = directions[direction]
         local destination = copy(s.location)
@@ -625,19 +823,136 @@ local function managed_mining(s, deps, save)
             return
         end
         local next_route = mode == "return" and m.route:sub(1, -2) or m.route .. direction
-        if #next_route > 1024 then event("cycle_budget", "Route budget reached; awaiting CMS return"); return end
+        if #next_route > route_limit(m.parameters) then event("cycle_budget", "Route budget reached; awaiting CMS return"); return end
         action(name, destination, next_route, function()
             m.repeated = 0
+            if m.parameters.geo and mode == "excavate" and m.geo_phase == "extract" then
+                m.geo_detour = m.geo_detour .. direction
+            elseif m.parameters.geo and mode == "geo_back" then
+                m.geo_detour = m.geo_detour:sub(1, -2)
+            end
             if mode == "excavate" then m.frontier = m.route end
         end)
     end
     local function waypoint(index)
-        local row, column = math.floor(index / m.parameters.area.forward), index % m.parameters.area.forward
-        local u = row % 2 == 0 and column + 1 or m.parameters.area.forward - column
+        local area = work_area(m.parameters, m.search)
+        local row, column = math.floor(index / area.forward), index % area.forward
+        local u = (area.forward_offset or 0) + (row % 2 == 0 and column + 1 or area.forward - column)
+        row = row + (area.right_offset or 0)
         local f = headings[m.home.heading]
         return {x = m.home.position.x + f[1] * u - f[2] * row,
             y = m.search and m.search.y or m.parameters.targets[m.target_index].y,
             z = m.home.position.z + f[2] * u + f[1] * row}
+    end
+    local function geo_survey()
+        local radius, p = m.parameters.geo.radius, s.location.position
+        if m.geo_phase == "scan" then
+            if equip("advancedperipherals:geo_scanner") then return end
+            if not deps.execution.ready(active_remote, m.steps) then return end
+            local left = equipment()
+            local side = left == "advancedperipherals:geo_scanner" and "left" or "right"
+            local ok, scanner = pcall(peripheral.wrap, side)
+            if not ok or type(scanner) ~= "table" or type(scanner.scanBlocks) ~= "function" then
+                self.pause("Cannot verify geo scanner API"); return
+            end
+            if m.geo_attempts >= 8 then self.pause("Geo scan retry budget exhausted; resume requires recovery"); return end
+            local records, reason
+            action("scanBlocks", nil, nil, function()
+                m.geo_attempts = m.geo_attempts + 1
+                if type(records) ~= "table" then
+                    if type(reason) == "string" and reason:lower():find("cooldown", 1, true) then
+                        return
+                    end
+                    m.state, m.event, m.detail = "paused", "blocked", "Geo scan failed: " .. tostring(reason)
+                    return
+                end
+                local mapped, candidates, seen = {}, {}, {}
+                for _, index in ipairs(m.search.targets) do
+                    local target = m.parameters.targets[index]
+                    if target.quantity == "unlimited" or (m.delivered[target.item] or 0) +
+                        (m.owned[target.item] or 0) < target.quantity then
+                        for _, name in ipairs(target.ores) do mapped[name] = target.item end
+                    end
+                end
+                for _, record in pairs(records) do
+                    if type(record) == "table" and mapped[record.name] and integer(record.x, -radius, radius) and
+                        integer(record.y, -radius, radius) and integer(record.z, -radius, radius) then
+                        local candidate = {item = mapped[record.name], x = p.x + record.x,
+                            y = p.y + record.y, z = p.z + record.z}
+                        local key = candidate.x .. ":" .. candidate.y .. ":" .. candidate.z
+                        if not seen[key] and in_area(candidate) and integer(candidate.y, -64, 319) and
+                            math.abs(candidate.y - m.search.y) <= radius and
+                            not (candidate.x == m.home.position.x and candidate.z == m.home.position.z) then
+                            seen[key] = true
+                            candidates[#candidates + 1] = candidate
+                        end
+                    end
+                end
+                table.sort(candidates, function(a, b)
+                    local da = math.abs(a.x-p.x)+math.abs(a.y-p.y)+math.abs(a.z-p.z)
+                    local db = math.abs(b.x-p.x)+math.abs(b.y-p.y)+math.abs(b.z-p.z)
+                    if da ~= db then return da < db end
+                    if a.item ~= b.item then return a.item < b.item end
+                    if a.x ~= b.x then return a.x < b.x end
+                    if a.y ~= b.y then return a.y < b.y end
+                    return a.z < b.z
+                end)
+                while #candidates > 8 do table.remove(candidates) end
+                m.scan_revision, m.scan_origin = m.scan_revision + 1, copy(p)
+                m.scan_candidates, m.geo_pending = candidates, copy(candidates)
+                m.geo_phase, m.geo_attempts = "extract", 0
+            end, nil, {radius}, function()
+                records, reason = scanner.scanBlocks(radius)
+                if records == nil and type(reason) == "string" and reason:lower():find("cooldown", 1, true) and deps.sleep then
+                    deps.sleep(1)
+                end
+                return true
+            end)
+            deps.execution.stop()
+            return
+        end
+        if equip("minecraft:diamond_pickaxe") then return end
+        if m.geo_phase == "back" then
+            if #m.geo_detour > 0 then move(opposite[m.geo_detour:sub(-1)], "geo_back"); return end
+            local point = waypoint(m.cursor)
+            if p.x ~= point.x or p.y ~= point.y or p.z ~= point.z then
+                self.pause("Geo detour did not return to survey waypoint", true); return
+            end
+            m.cursor, m.geo_cursor, m.geo_phase = m.cursor + 1, m.geo_cursor + 1, "scan"
+            flush()
+            deps.execution.stop()
+            return
+        end
+        local candidate = m.geo_pending[1]
+        if not candidate then m.geo_phase = "back"; flush(); return end
+        if p.x == candidate.x and p.y == candidate.y and p.z == candidate.z then
+            table.remove(m.geo_pending, 1)
+            flush()
+            return
+        end
+        local direction
+        if p.x ~= candidate.x then direction = p.x < candidate.x and "E" or "W"
+        elseif p.z ~= candidate.z then direction = p.z < candidate.z and "S" or "N"
+        else direction = p.y < candidate.y and "U" or "D" end
+        local distance = math.abs(p.x-candidate.x) + math.abs(p.y-candidate.y) + math.abs(p.z-candidate.z)
+        if distance == 1 then
+            if direction_heading[direction] and turn_to(direction_heading[direction]) then return end
+            local suffix = direction == "U" and "Up" or direction == "D" and "Down" or ""
+            local found, block = turtle["inspect" .. suffix]()
+            local selected = false
+            if found and type(block) == "table" then
+                for _, target in ipairs(m.parameters.targets) do
+                    if target.item == candidate.item then
+                        for _, name in ipairs(target.ores) do if block.name == name then selected = true end end
+                    end
+                end
+            end
+            if not selected then table.remove(m.geo_pending, 1); flush(); return end
+        end
+        if #m.route + distance + #m.geo_detour + 16 >= route_limit(m.parameters) then
+            event("cycle_budget", "Geo detour return route budget reserved"); return
+        end
+        move(direction, "excavate")
     end
     local function survey()
         if active_remote.execution_protocol == 1 and not deps.execution.ready(active_remote, m.steps) then return end
@@ -749,6 +1064,9 @@ local function managed_mining(s, deps, save)
         if remote.execution_protocol ~= nil and (remote.execution_protocol ~= 1 or not deps.execution) then
             error("Unsupported managed execution protocol; refusing movement", 0)
         end
+        if (remote.parameters.overall_area or remote.parameters.geo or remote.parameters.discard_items) and remote.execution_protocol ~= 1 then
+            error("Region/geo/discard mining requires execution protocol 1", 0)
+        end
         active_remote = remote
         if not m or m.id ~= remote.id then
             for _, id in ipairs(s.managed_history) do if id == remote.id then return end end
@@ -770,13 +1088,22 @@ local function managed_mining(s, deps, save)
             if m.parameters.adjacent_ores then
                 m.survey_cursor, m.survey_phase, m.survey_repeated = 0, "top", 0
             end
+            if m.parameters.geo then
+                m.geo_cursor, m.scan_revision, m.scan_candidates, m.geo_pending = 0, 0, {}, {}
+                m.geo_phase, m.geo_detour, m.geo_attempts = "scan", "", 0
+            end
+            if m.parameters.discard_items then m.discarded = {} end
             active_directive_revision = remote.directive_revision
             s.managed = m
             for _, target in ipairs(m.parameters.targets) do
                 m.gathered[target.item], m.delivered[target.item], m.owned[target.item] = 0, 0, 0
             end
             local items, _, _, _, reserved = inventory()
-            for _, item in ipairs(items) do if reserved[item.slot] then m.reserved[tostring(item.slot)] = copy(item) end end
+            for _, item in ipairs(items) do
+                if reserved[item.slot] and not (m.parameters.geo and item.slot == m.parameters.geo.swap_slot) then
+                    m.reserved[string.format("%.0f", item.slot)] = copy(item)
+                end
+            end
             acknowledged_route, acknowledged_revision = "", nil
             flush()
             return
@@ -813,12 +1140,20 @@ local function managed_mining(s, deps, save)
             end
             return
         end
-        if not prerequisites() then return end
+        local home_control = #m.route == 0 and same(s.location, m.home) and trusted(s.location) and not s.intent and
+            (remote.command == "return" or remote.command == "cancelled") and
+            (remote.command ~= "cancelled" or m.event == "deposited")
+        if not home_control and not prerequisites() then return end
+        local left, right = equipment()
+        if remote.command ~= "work" and
+            (not home_control or left == "advancedperipherals:geo_scanner" or right == "advancedperipherals:geo_scanner") and
+            equip("minecraft:diamond_pickaxe") then return end
         local items, _, _, _, reserved = inventory()
         local current_reserved = {}
-        for _, item in ipairs(items) do if reserved[item.slot] then current_reserved[tostring(item.slot)] = item end end
+        for _, item in ipairs(items) do if reserved[item.slot] then current_reserved[string.format("%.0f", item.slot)] = item end end
         for _, slot in ipairs(m.parameters.reserved_slots) do
-            local before, now = m.reserved[tostring(slot)], current_reserved[tostring(slot)]
+            local key = string.format("%.0f", slot)
+            local before, now = m.reserved[key], current_reserved[key]
             if (before == nil) ~= (now == nil) or (before and (before.item ~= now.item or before.count ~= now.count)) then
                 self.pause("Reserved supply slot changed; verify inventory before continuing", true); return
             end
@@ -852,6 +1187,7 @@ local function managed_mining(s, deps, save)
             if m.event ~= "prepared" then deposit(true) end
             return
         end
+        if m.event == "" and remote.command == "work" and m.state == "working" and discard() then return end
         if m.event == "" and ((remote.command == "work" and m.state == "working") or
             (remote.command == "return" and m.state == "returning")) and compact_inventory() then return end
         if remote.command == "return" then
@@ -876,19 +1212,39 @@ local function managed_mining(s, deps, save)
             not same_search(remote.search, m.search) then
             self.pause("CMS changed an existing search pass; refusing movement"); return
         end
-        if m.parameters.adjacent_ores and (remote.search.revision < m.search.revision or
+        if (m.parameters.overall_area or m.parameters.adjacent_ores) and (remote.search.revision < m.search.revision or
             (remote.search.revision == m.search.revision and remote.target_index ~= m.target_index)) then
             self.pause("CMS changed or replayed an existing survey pass; refusing movement"); return
         end
         if remote.target_index ~= m.target_index or (m.search and remote.search.revision ~= m.search.revision) then
             if #m.route ~= 0 or not same(s.location, m.home) then self.pause("Resource change requires home"); return end
+            if m.parameters.overall_area and (m.state ~= "at_home" or m.event ~= "deposited") then
+                self.pause("Window change requires completed home deposit"); return
+            end
             m.target_index, m.cursor, m.frontier = remote.target_index, 0, ""
             m.search = copy(remote.search)
             if m.parameters.adjacent_ores then
                 m.survey_cursor, m.survey_phase, m.survey_repeated = 0, "top", 0
             end
+            if m.parameters.geo then
+                m.geo_cursor, m.scan_revision, m.scan_candidates, m.scan_origin, m.geo_pending = 0, 0, {}, nil, {}
+                m.geo_phase, m.geo_detour, m.geo_attempts = "scan", "", 0
+            end
         end
         if m.state ~= "working" then
+            if m.parameters.overall_area and #m.route == 0 and #m.frontier > 0 then
+                local required_route = #m.frontier + 1
+                if m.parameters.geo and m.geo_phase == "extract" and m.geo_pending[1] then
+                    local p, candidate = route_end(m.home, m.frontier).position, m.geo_pending[1]
+                    required_route = #m.frontier + math.abs(p.x - candidate.x) + math.abs(p.y - candidate.y) +
+                        math.abs(p.z - candidate.z) + #m.geo_detour + 17
+                end
+                local used = m.state == "at_home" and 0 or m.cycle_actions
+                if required_route > route_limit(m.parameters) or
+                    used + #m.frontier * 34 + 128 >= cycle_limit(m.parameters) then
+                    self.pause("Safety limitation: retained frontier exceeds safe route/cycle budget"); return
+                end
+            end
             if m.state == "at_home" then m.cycle_actions = 0 end
             m.state, m.event, m.repeated = "working", "", 0
             flush()
@@ -912,7 +1268,7 @@ local function managed_mining(s, deps, save)
             event("target_reached", "Requested items carried; awaiting CMS return"); return
         end
         if not empty or occupied >= 14 then event("capacity", "Inventory capacity reached; awaiting CMS return"); return end
-        if m.cycle_actions + (#m.route + 1) * 17 + 64 >= 16384 then
+        if m.cycle_actions + (#m.route + 1) * 17 + 64 >= cycle_limit(m.parameters) then
             event("cycle_budget", "Return budget reserved; awaiting CMS return"); return
         end
         if #m.route < #m.frontier then
@@ -920,6 +1276,7 @@ local function managed_mining(s, deps, save)
             move(m.frontier:sub(#m.route + 1, #m.route + 1), "resume")
             return
         end
+        if m.parameters.geo and m.geo_phase ~= "scan" then geo_survey(); return end
         if m.search then
             local covered, before = {}, m.cursor
             for _, index in ipairs(m.search.covered) do covered[index] = true end
@@ -933,7 +1290,8 @@ local function managed_mining(s, deps, save)
                 return
             end
         end
-        if m.cursor >= m.parameters.area.forward * m.parameters.area.width then
+        local area = work_area(m.parameters, m.search)
+        if m.cursor >= area.forward * area.width then
             event("search_exhausted", "Approved search area exhausted; awaiting CMS return"); return
         end
         local destination, p = waypoint(m.cursor), s.location.position
@@ -943,6 +1301,7 @@ local function managed_mining(s, deps, save)
         end
         if p.x == destination.x and p.y == destination.y and p.z == destination.z then
             if m.parameters.adjacent_ores then survey(); return end
+            if m.parameters.geo then geo_survey(); return end
             m.cursor = m.cursor + 1
             flush()
             return

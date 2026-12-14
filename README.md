@@ -4,6 +4,51 @@ Reviewed CC:Tweaked programs for Minecraft turtles and operator computers.
 This repository starts with fresh history and contains only programs intended
 for public distribution. It does not contain a PC dashboard or legacy projects.
 
+### Opt-in managed geo mining
+
+Geo mining requires an updated coordinator and runtime advertising
+`mining_geo_protocol:1`, search protocol1 and execution protocol1. Start with
+the pickaxe/chunk controller equipped and exactly one geo scanner in a dedicated
+inventory swap slot, excluded from reserved supplies. The controller is never
+swapped. Scanner phases are stationary, journalled and cooldown-aware; travel
+uses the restored pickaxe. Tracked XYZ/facing works without GPS.
+
+Requests use `search_mode:"geo"` and `geo:{radius:1..8,swap_slot:1..16}` with
+catalogue resources. Approve the rectangle and selected Y +/-radius within world
+bounds. Each systematic waypoint scans, prioritises up to eight mapped ore
+candidates and returns from bounded access detours before completion.
+Geo cannot combine with roof/floor-only surveys and does not reuse old visited
+coverage or guarantee all ores in every scan cube are extracted.
+
+Optional explicit `discard_items` requires `mining_discard_protocol:1`.
+Only approved plain stacks of minecraft cobblestone, cobbled_deepslate, stone,
+deepslate, dirt, gravel, granite, diorite and andesite can be dropped during
+outward Work. Requested items, tools, swap/reserved slots and NBT-bearing items
+are protected. Measured `discarded` telemetry is separate from delivered quotas.
+No disposal occurs during Return/cancel. Drops create entities and may be
+picked up again or cause lag; disposal does not imply destruction.
+
+Interrupted tool swaps and uncertain physical actions pause for reconciliation,
+not blind replay. Test small footprints, cancellation, chest capacity, cooldown
+and restart recovery in a separate local world before unattended use.
+Unpublished source changes are not available through managed runtime updates.
+
+### Fixed-home regional mining
+
+An optional `overall_area:{forward,width}` approves up to 600x600 blocks from
+the established home facing, independently of bounded `area` work sections
+(up to 32x16). Requires `mining_region_protocol:1` and updated CMS.
+The server issues immutable `search.window` offsets/dimensions; the turtle
+returns to the original chest and deposits before advancing sections.
+Capacity returns preserve the pending section. Quotas, cancellation, full
+storage and safety checks still stop/pause work; no-quota mining stops at
+the overall boundary rather than restarting the same footprint.
+Regional tasks alone support 4096 retained route moves and 131072 physical
+actions per trip, retaining conservative return reserves and short shared
+execution leases. Checkpoint upload limits are unchanged; paused full routes
+use lossless bounded compression. Home and private state must never be copied
+or relocated to fake section progression.
+
 ## Layout
 
 - [turtle/](turtle/): turtle programs and, later, their modules.

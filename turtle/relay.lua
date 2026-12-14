@@ -89,6 +89,7 @@ if reboot_state and (not valid_request_id(reboot_state.id) or
 end
 local delay = 1
 local navigation
+local mining_wire_parameters
 local execution
 local update
 local runtime_identity
@@ -108,8 +109,15 @@ if turtle then
         if not once and parallel and parallel.waitForAny and factory.execution then
             execution = factory.execution({now = function() return os.epoch("utc") end, sleep = sleep})
         end
-        navigation = factory.new({read = restore_json, save = write_json,
-            turtle = turtle, peripheral = peripheral, null = textutils.json_null, execution = execution})
+        navigation = factory.new({read = function(filename)
+                local value = restore_json(filename)
+                mining_wire_parameters = value and value.managed and value.managed.parameters
+                return value
+            end, save = function(filename, value)
+                write_json(filename, value)
+                mining_wire_parameters = value.managed and value.managed.parameters
+            end,
+            turtle = turtle, peripheral = peripheral, null = textutils.json_null, execution = execution, sleep = sleep})
     else
         print("WARNING: navigation.lua not installed; navigation capability disabled")
     end
@@ -118,6 +126,38 @@ print("Relay: " .. config.device_id .. " (ping + wait/report jobs)")
 print("Name: " .. (os.getComputerLabel() or ("Computer " .. os.getComputerID())))
 print(navigation and "Movement only by explicit bounded automation. Ctrl+T to stop." or
     "No movement or arbitrary code execution. Ctrl+T to stop.")
+
+local function mining_wire()
+    local progress = navigation and navigation.mining_progress and navigation.mining_progress()
+    if not progress then return end
+    local parameters = mining_wire_parameters
+    if progress.scan_candidates or progress.discarded or (parameters and parameters.overall_area) then
+        local inventory = {}
+        for _, item in ipairs(progress.inventory) do inventory[#inventory + 1] = {item.slot, item.item, item.count} end
+        progress.inventory = inventory
+    end
+    if progress.scan_candidates and #progress.scan_candidates > 0 then
+        local indexes, candidates = {}, {}
+        for index, target in ipairs(assert(parameters).targets) do indexes[target.item] = index end
+        local origin = assert(progress.scan_origin)
+        for _, candidate in ipairs(progress.scan_candidates) do
+            candidates[#candidates + 1] = {assert(indexes[candidate.item]),
+                candidate.x - origin.x, candidate.y - origin.y, candidate.z - origin.z}
+        end
+        progress.scan_candidates = candidates
+    end
+    if progress.discarded then
+        local discarded, indexes = {}, {}
+        for index, item in ipairs(assert(parameters).discard_items) do indexes[item] = index end
+        for item in pairs(progress.discarded) do assert(indexes[item], "Unknown canonical discard item") end
+        for index, item in ipairs(assert(parameters).discard_items) do
+            local count = progress.discarded[item]
+            if count and count > 0 then discarded[#discarded + 1] = {index, count} end
+        end
+        progress.discarded = discarded
+    end
+    return progress
+end
 
 local function snapshot()
     local x, y, z = gps.locate(2, false)
@@ -147,6 +187,11 @@ local function snapshot()
             report.mining_protocol = 1
             report.mining_search_protocol = 1
             report.mining_survey_protocol = 1
+            if execution then
+                report.mining_region_protocol = 1
+                report.mining_geo_protocol = 1
+                report.mining_discard_protocol = 1
+            end
         end
     end
     if turtle then
@@ -161,7 +206,7 @@ local function snapshot()
         headers = {["Authorization"] = "Bearer " .. config.token, ["Content-Type"] = "application/json"},
         body = textutils.serializeJSON({device_id = config.device_id, report = report, ack = saved,
             automation = navigation and navigation.progress() or nil,
-            mining = navigation and navigation.mining_progress and navigation.mining_progress() or nil,
+            mining = mining_wire(),
             update = update and update.ack() or nil,
             rename_ack = rename_ack and rename_ack.label == report.label and rename_ack or nil,
             reboot_ack = reboot_state and reboot_state.phase ~= "confirmed" and {
