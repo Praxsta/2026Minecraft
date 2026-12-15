@@ -117,7 +117,8 @@ if turtle then
                 write_json(filename, value)
                 mining_wire_parameters = value.managed and value.managed.parameters
             end,
-            turtle = turtle, peripheral = peripheral, null = textutils.json_null, execution = execution, sleep = sleep})
+            turtle = turtle, peripheral = peripheral, null = textutils.json_null, execution = execution, sleep = sleep,
+            update_recovery = update and update.recovery and update.recovery()})
     else
         print("WARNING: navigation.lua not installed; navigation capability disabled")
     end
@@ -183,6 +184,9 @@ local function snapshot()
         report.location = navigation.report()
         report.preflight_protocol = 1
         report.preflight = navigation.preflight()
+        if execution and runtime_identity and navigation.update_ready and navigation.update_checkpoint then
+            report.maintenance_protocol = 1
+        end
         if navigation.mining_progress then
             report.mining_protocol = 1
             report.mining_search_protocol = 1
@@ -190,7 +194,7 @@ local function snapshot()
             if execution then
                 report.mining_region_protocol = 1
                 report.mining_geo_protocol = 1
-                report.mining_discard_protocol = 1
+                report.mining_discard_protocol = 2
             end
         end
     end
@@ -339,14 +343,22 @@ repeat
                 ({queued = true, accepted = true, running = true, returning = true, cancelling = true,
                     preparing = true, working = true, unloading = true, at_home = true, paused = true})[value.state]
         end
+        local mining_status = navigation and (navigation.mining_status or navigation.mining_progress)
+        local physical_busy = nonterminal(job) or nonterminal(result.job) or
+            nonterminal(navigation and navigation.progress()) or nonterminal(result.automation) or
+            nonterminal(mining_status and mining_status()) or nonterminal(result.mining)
         if update then
-            local mining_status = navigation and (navigation.mining_status or navigation.mining_progress)
+            local retained = navigation and navigation.update_ready and
+                type(result.mining) == "table" and navigation.update_ready(result.mining)
             local busy = nonterminal(job) or nonterminal(result.job) or
                 nonterminal(navigation and navigation.progress()) or nonterminal(result.automation) or
-                nonterminal(mining_status and mining_status()) or nonterminal(result.mining) or
+                (not retained and (nonterminal(mining_status and mining_status()) or nonterminal(result.mining))) or
                 (reboot_state and reboot_state.phase ~= "confirmed") or
                 (result.reboot ~= nil and result.reboot ~= textutils.json_null) or result.reboot_status == "accepted"
-            acknowledge_now = update.apply(result.update, result.update_status, result.server_time_ms, busy) or acknowledge_now
+            local maintenance = not busy and retained and type(result.update) == "table" and
+                (result.update.state == "queued" or result.update.state == "accepted") and
+                navigation.update_checkpoint and navigation.update_checkpoint(result.mining) or nil
+            acknowledge_now = update.apply(result.update, result.update_status, result.server_time_ms, busy, maintenance) or acknowledge_now
         end
         local rename = result.rename
         if rename ~= nil and rename ~= textutils.json_null then
@@ -388,6 +400,7 @@ repeat
             end
             if result.reboot_status == "accepted" then
                 if not once and reboot_state and reboot_state.origin_boot_id == boot_id and reboot_state.phase == "prepared" then
+                    if physical_busy then error("Reboot refused: turtle has unfinished work", 0) end
                     reboot_state.phase = "committed"
                     write_json("relay-reboot.json", reboot_state)
                     print("Remote reboot accepted; restarting")
@@ -407,6 +420,7 @@ repeat
                 error("Invalid reboot request; refusing it", 0)
             end
             if reboot.expires_at_ms > result.server_time_ms then
+                if physical_busy then error("Reboot refused: turtle has unfinished work", 0) end
                 if reboot_state and reboot_state.id == reboot.id and reboot_state.phase ~= "prepared" then
                     error("Reboot already committed; refusing repeated execution", 0)
                 end

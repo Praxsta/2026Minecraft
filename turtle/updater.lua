@@ -224,7 +224,18 @@ function M.new(deps)
     function client.pending()
         return journal and (journal.phase == "prepared" or journal.phase == "committed")
     end
-    function client.apply(remote, status, now, busy)
+    function client.recovery()
+        if not journal or journal.phase ~= "resumed" or not deps.identity or
+            journal.version ~= deps.identity.version or journal.origin_boot_id == deps.boot_id then return end
+        local checkpoint = journal.maintenance
+        if checkpoint then
+            -- A clean-update exception is consumed once, never reused by a later ordinary reboot.
+            journal.maintenance = nil
+            save()
+        end
+        return checkpoint
+    end
+    function client.apply(remote, status, now, busy, maintenance)
         if status == "superseded" and journal and
             (journal.phase == "failed" or journal.phase == "resumed" or journal.phase == "confirmed") then
             journal.phase = "confirmed"; save()
@@ -268,6 +279,8 @@ function M.new(deps)
         if not deps.identity then failed("Verified managed installation required"); return true end
         if busy then failed("Update refused: turtle is not idle"); return true end
         if remote.state ~= "accepted" then return true end
+        journal.maintenance = maintenance
+        if not pcall(save) then failed("Update refused: cannot save maintenance checkpoint"); return true end
         local step = "manifest download/validation"
         local ok = pcall(function()
             local manifest = M.manifest(journal.version)

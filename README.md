@@ -20,9 +20,11 @@ candidates and returns from bounded access detours before completion.
 Geo cannot combine with roof/floor-only surveys and does not reuse old visited
 coverage or guarantee all ores in every scan cube are extracted.
 
-Optional explicit `discard_items` requires `mining_discard_protocol:1`.
+Optional explicit `discard_items` requires `mining_discard_protocol:1` or `2`.
+Protocol2 adds tuff; deploy a compatible backend before installing this runtime.
+Existing missions retain their original approved disposal list.
 Only approved plain stacks of minecraft cobblestone, cobbled_deepslate, stone,
-deepslate, dirt, gravel, granite, diorite and andesite can be dropped during
+deepslate, dirt, gravel, granite, diorite, andesite and tuff can be dropped during
 outward Work. Requested items, tools, swap/reserved slots and NBT-bearing items
 are protected. Measured `discarded` telemetry is separate from delivered quotas.
 No disposal occurs during Return/cancel. Drops create entities and may be
@@ -181,8 +183,9 @@ It deposits carried items before departing. Start with sufficient fuel for the
 round trip, an equipped diamond pickaxe and chunk controller, and an inventory peripheral **directly below** the calibrated
 start/home. A sword, scanner and modem are not required for navigation.
 Only a small built-in vanilla stone/soil/ore allowlist may be dug; unknown blocks,
-containers, protected blocks and unbreakable blocks stop the mission. Water and
-lava are passed to the movement API without digging; failed movement stops safely.
+containers, protected blocks and unbreakable blocks stop the mission. Inspected
+blocks which CC's matching `detect` API reports as non-solid, including modded
+fluids, are passed to movement without digging; failed movement stops safely.
 The executor starts returning at 128 outbound action attempts, with an absolute
 mission cap of 256. Dig, forward, back and downward unloading attempts count,
 including failed attempts and falling-block retries; this is not a distance limit.
@@ -201,12 +204,14 @@ retained; never remove the chest while the turtle is working.
 
 Private `relay-navigation.json` journals calibration, mission progress and each
 physical action's intent. Keep it and its `.tmp`/`.bak` files intact and private.
-A reboot, or a relay communication gap exceeding 35 seconds, invalidates facing
+A normal reboot, or a relay communication gap exceeding 35 seconds, invalidates facing
 and blocks movement even at a committed checkpoint. GPS can verify position,
 not facing. Inspect the real turtle and issue a **new calibration** before a new
 movement job. An interrupted/uncommitted action also marks position uncertain.
 Do not delete state to retry a move. Corrupt state raises an explicit error.
 Superseded task IDs remain recorded to prevent replay.
+The narrowly journalled paused-home runtime-update exception is described below;
+it never authorizes movement or replays an interrupted action.
 
 #### Server-managed resource gathering
 
@@ -287,8 +292,13 @@ Not all modded block entities expose peripherals: this cannot guarantee protecti
 of undiscoverable machines/storage or make arbitrary approved areas harmless.
 No free inventory slot also pauses return drilling without discarding items.
 The straight-tunnel legacy miner retains its original allowlist.
-Water/lava may be traversed only when the Minecraft
-movement API succeeds. The simulator models this behaviour, not fluid physics,
+Vanilla and modded fluids use observable CC passability, not a registry-ID list:
+successful inspection plus a boolean `false` from matching `detect`, `detectUp`
+or `detectDown` skips digging. Missing, throwing or malformed detection fails
+closed. Solid blocks still use normal protected, journalled digging and retain
+all dig failures; a "Nothing to dig here" error is never treated as permission
+to move. Travel succeeds only when the Minecraft movement API succeeds.
+The simulator models this behaviour, not fluid physics,
 chunk tickets or actual multiplayer protection.
 
 The CMS wizard uses `search_mode:"coverage"` with `mining_search_protocol:1` and
@@ -442,9 +452,39 @@ retained. This prevents repeated deployment from filling the turtle's computer d
 
 The runtime advertises its installed commit/date
 and update capability. In the private dashboard, **Update runtime** requires
-confirmation and an idle device, verifies the complete new release, switches the
-active pointer and restarts. Completion requires the target commit reporting
-after restart. No movement/calibration is commanded.
+confirmation and an idle device, or a maintenance-capable runtime retaining a
+paused managed mining mission safely at home. `maintenance_protocol:1` requires
+managed updates, navigation/preflight and shared execution support. Ordinary
+**Reboot** remains blocked for retained missions.
+
+The retained-mission exception requires matching local/CMS paused control,
+immutable verified home position and heading, an empty return route, no physical
+intent or verification/cancellation pending, zero owned output, and actual
+inventory containing only unchanged reserved supplies (plus one parked geo
+scanner in its dedicated swap slot). A deposited `at_home` checkpoint is saved
+as paused before updating. Search, frontier, accounting and other private
+journals are preserved. No work is resumed automatically.
+
+The updater verifies the complete release, switches the active pointer and
+restarts. A one-use private checkpoint binds this accepted update to the mission
+ID, exact revision and saved home. Only verified target-version startup with the
+unchanged safe checkpoint and fresh matching GPS can retain home trust. Missing
+proof, missing/mismatched GPS, ordinary reboot or interrupted actions still
+require explicit position/facing verification and new calibration. Completion
+requires the target commit reporting after restart; continuing a retained job
+always requires an explicit **Resume**.
+
+Older installed clients do not advertise this capability and refuse updates
+while a mining job is retained, even if paused. They cannot bootstrap through
+the dashboard's paused-job update path. Once a reviewed maintenance-capable
+release is published, a one-time operator installation using the installer
+above can preserve the job: first return, deposit, pause, verify the safe-home
+conditions above, stop the relay with Ctrl+T, then install. Do not remove or edit
+the navigation/job journals, activation files or pending update journals to hide
+busy state. The installer preserves these files, but its manual restart has no
+accepted-update proof: verify position/facing and calibrate afterward, then
+explicitly Resume the same mission. Installing before publication only retrieves
+the existing public release.
 
 Download/hash/syntax failures retain the previous active release and report an
 explicit error. Interrupted pointer changes recover using the saved activation

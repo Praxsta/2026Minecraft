@@ -142,7 +142,20 @@ local directions = {N = {0, 0, -1}, E = {1, 0, 0}, S = {0, 0, 1},
 local opposite = {N = "S", S = "N", E = "W", W = "E", U = "D", D = "U"}
 local direction_heading = {N = "north", E = "east", S = "south", W = "west"}
 local heading_order = {north = 0, east = 1, south = 2, west = 3}
-local fluids = {["minecraft:water"] = true, ["minecraft:lava"] = true}
+local function solid_destination(turtle, suffix, found, block)
+    if type(found) ~= "boolean" or
+        (found and (type(block) ~= "table" or type(block.name) ~= "string")) or
+        (not found and block ~= "No block to inspect") then
+        return nil, "Cannot verify destination block"
+    end
+    if not found then return false end
+    local detect = turtle["detect" .. suffix]
+    if type(detect) ~= "function" then return nil, "Destination detection API unavailable" end
+    local ok, solid = pcall(detect)
+    if not ok or type(solid) ~= "boolean" then return nil, "Cannot verify destination passability" end
+    -- CC inspection includes fluids, while detection reports collision-bearing blocks.
+    return solid
+end
 local mining_terminal = {completed = true, partial = true, cancelled = true, failed = true}
 local mining_states = {preparing = true, working = true, returning = true, unloading = true,
     at_home = true, paused = true, completed = true, partial = true, cancelled = true, failed = true}
@@ -164,7 +177,7 @@ local function array(value, maximum)
 end
 local catalogue_ores = {}
 local discard_whitelist = {}
-for name in string.gmatch("cobblestone cobbled_deepslate stone deepslate dirt gravel granite diorite andesite", "%S+") do
+for name in string.gmatch("cobblestone cobbled_deepslate stone deepslate dirt gravel granite diorite andesite tuff", "%S+") do
     discard_whitelist["minecraft:" .. name] = true
 end
 for item, ore in pairs({raw_iron = "iron", raw_gold = "gold", raw_copper = "copper",
@@ -204,7 +217,7 @@ local function mining_parameters(value)
             not integer(value.geo.swap_slot, 1, 16) or seen[value.geo.swap_slot] then return false end
     elseif value.geo ~= nil then return false end
     if value.discard_items ~= nil then
-        if not array(value.discard_items, 9) then return false end
+        if not array(value.discard_items, 10) then return false end
         local items = {}
         for _, item in ipairs(value.discard_items) do
             if not discard_whitelist[item] or items[item] then return false end
@@ -438,6 +451,37 @@ local function managed_mining(s, deps, save)
             elseif not reserved[slot] then empty = empty or slot end
         end
         return items, counts, occupied, empty, reserved, fingerprints
+    end
+    function self.update_ready(remote)
+        if not m or not ({paused = true, at_home = true})[m.state] or m.event == "verification_required" or m.cancel_requested or
+            s.intent or m.route ~= "" or not trusted(s.location) or not same(s.location, m.home) then return false end
+        if remote ~= nil and (type(remote) ~= "table" or remote.id ~= m.id or
+            remote.state ~= "paused" or remote.command ~= "pause" or remote.cancel_requested or
+            not location(remote.home) or not same(remote.home, m.home) or
+            not same_parameters(remote.parameters, m.parameters) or not search_valid(m.parameters, remote.search) or
+            (m.search and not same_search(remote.search, m.search)) or
+            remote.ack_revision ~= m.revision) then return false end
+        for _, count in pairs(m.owned) do if count ~= 0 then return false end end
+        local items = inventory()
+        local current = {}
+        for _, item in ipairs(items) do
+            local key = string.format("%.0f", item.slot)
+            local reserved = m.reserved[key]
+            local swap = m.parameters.geo and item.slot == m.parameters.geo.swap_slot and
+                item.item == "advancedperipherals:geo_scanner" and item.count == 1
+            if not swap and (not reserved or reserved.item ~= item.item or reserved.count ~= item.count) then return false end
+            current[key] = item
+        end
+        for key in pairs(m.reserved) do if not current[key] then return false end end
+        return true
+    end
+    function self.update_checkpoint(remote)
+        if not self.update_ready(remote) then return end
+        if m.state == "at_home" then
+            m.state, m.event, m.detail = "paused", "", "Paused for runtime update; choose Return or Resume"
+            flush()
+        end
+        return {id = m.id, revision = m.revision, location = copy(s.location)}
     end
     local function reported_counts(value)
         local result = copy(value)
@@ -817,7 +861,9 @@ local function managed_mining(s, deps, save)
             self.pause("Cannot verify destination block"); return
         end
         if not found and block ~= "No block to inspect" then self.pause("Cannot verify destination"); return end
-        if found and not fluids[block.name] then
+        local solid, reason = solid_destination(turtle, suffix, found, block)
+        if solid == nil then self.pause(reason); return end
+        if solid then
             local side = direction == "U" and "top" or direction == "D" and "bottom" or "front"
             drill(suffix, side, block, mode, false)
             return
@@ -1375,7 +1421,9 @@ function M.new(deps)
         else stop("Interrupted action; position/inventory uncertain. Operator calibration required") end
     end
     local self = {}
+    local recovery_confidence
     function self.invalidate(reason)
+        recovery_confidence = nil
         if s.location then
             local changed = s.location.confidence ~= "uncertain" or s.safety_reason ~= reason
             s.location.confidence, s.safety_reason = "uncertain", reason
@@ -1384,7 +1432,15 @@ function M.new(deps)
             elseif changed then save() end
         end
     end
-    if not s.intent then self.invalidate("Startup/reconnect: verify coordinates and recalibrate facing") end
+    local recovery = deps.update_recovery
+    local recovering = type(recovery) == "table" and s.managed and s.managed.state == "paused" and
+        not (s.mission and active[s.mission.state]) and
+        recovery.id == s.managed.id and recovery.revision == s.managed.revision and
+        location(recovery.location) and same(recovery.location, s.location) and managed.update_ready()
+    if recovering then
+        recovery_confidence = s.location.confidence
+        s.location.confidence = "uncertain"
+    elseif not s.intent then self.invalidate("Startup/reconnect: verify coordinates and recalibrate facing") end
     function self.report()
         return copy(s.location)
     end
@@ -1399,7 +1455,25 @@ function M.new(deps)
     self.reject_mining_checkpoint = managed.reject_checkpoint
     self.mining_unfinished = managed.unfinished
     self.mining_can_continue = managed.can_continue
+    function self.update_ready(remote)
+        if s.intent or (s.mission and active[s.mission.state]) then return false end
+        return managed.update_ready(remote)
+    end
+    function self.update_checkpoint(remote)
+        if self.update_ready(remote) then return managed.update_checkpoint(remote) end
+    end
     function self.observe_gps(x, y, z)
+        if recovery_confidence then
+            local confidence = recovery_confidence
+            recovery_confidence = nil
+            local p = s.location.position
+            if x == p.x and y == p.y and z == p.z then
+                s.location.confidence = confidence
+                return
+            end
+            self.invalidate("Updated runtime cannot verify saved home with GPS; recalibration required")
+            return
+        end
         if x ~= nil and trusted(s.location) then
             local p = s.location.position
             if x ~= p.x or y ~= p.y or z ~= p.z then
@@ -1517,7 +1591,9 @@ function M.new(deps)
             elseif task.distance == task.parameters.length then returning("Requested tunnel length reached")
             else
                 local found, block = turtle.inspect()
-                if found and not (type(block) == "table" and fluids[block.name]) then
+                local solid, reason = solid_destination(turtle, "", found, block)
+                if solid == nil then stop(reason); return end
+                if solid then
                     if type(block) ~= "table" or not safe[block.name] then
                         stop("Unsafe/unknown block: " .. tostring(type(block) == "table" and block.name or block))
                         return
