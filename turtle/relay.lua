@@ -94,10 +94,12 @@ local execution
 local update
 local runtime_identity
 local runtime_hash
+local manifest_protocol
 if fs.exists(sibling("updater.lua")) and fs.exists(sibling("sha256.lua")) then
     local updater = assert(loadfile(sibling("updater.lua")))()
     local hash = assert(loadfile(sibling("sha256.lua")))()
     runtime_hash = hash
+    manifest_protocol = updater.manifest_protocol
     runtime_identity = updater.identity(directory, hash)
     update = updater.new({read = restore_json, save = write_json, identity = runtime_identity,
         boot_id = boot_id, once = once, hash = hash, reboot = function() os.reboot() end})
@@ -196,6 +198,7 @@ local function snapshot()
     if x then report.position = {x = x, y = y, z = z} end
     if runtime_identity then
         report.update_protocol = 1
+        report.update_manifest_protocol = manifest_protocol
         report.runtime_version = runtime_identity.version
         report.runtime_published_at = runtime_identity.published_at
     end

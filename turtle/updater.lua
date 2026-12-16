@@ -1,5 +1,6 @@
 local M = {}
 M.BASE = "https://praxsta.github.io/2026Minecraft"
+M.manifest_protocol = 2
 M.names = {"relay.lua", "navigation.lua", "survey.lua", "updater.lua", "sha256.lua", "launcher.lua"}
 local allowed = {}
 for _, name in ipairs(M.names) do allowed[name] = true end
