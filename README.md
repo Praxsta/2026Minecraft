@@ -148,11 +148,17 @@ stable launcher. Failed download/hash/syntax checks retain the previous release.
 Survey releases add verified `survey.lua` and manifest `survey_protocol:1`.
 New updaters retain five-file rollback compatibility and reject a survey-retaining
 upgrade to a release without that protocol. Older five-file-only updaters reject
-the new six-file manifest: they need an approved one-time installer migration
-at a safely paused home, preserving every private journal, or a separately
-reviewed verified bridge release (not implemented). Direct CMS rollout is blocked
-on those clients. Do not rely on manual installation without explicit approval;
-publishing this source alone does not upgrade those turtles.
+the new six-file manifest directly. Published releases include a commit-pinned
+five-file compatibility bridge; CMS Update installs that first, confirms its new
+startup at the exact verified bridge commit, then installs the approved full release.
+Both steps verify the normal allowlist, hashes, sizes and syntax and preserve
+private journals. This takes two restarts; it never resumes physical work.
+Retained paused missions still require fresh CMS position/facing verification
+between steps before the second update can pass normal maintenance checks.
+The bridge manifest declares `update_manifest_protocol:2`; compatibility is
+bound to that verified commit, independent of scanner equipment. This avoids
+adding telemetry bytes to already tightly bounded mining reports.
+Publishing alone never queues an update.
 
 ## Development and distribution
 

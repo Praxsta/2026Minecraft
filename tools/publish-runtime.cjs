@@ -4,12 +4,14 @@ const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 
 const names = ["relay.lua", "navigation.lua", "survey.lua", "updater.lua", "sha256.lua", "launcher.lua"];
-function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"), version, publishedAt } = {}) {
+const legacyBridge = "8b3969e196fec53fbc7e458ad648435a15a0a72e";
+function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"), version, publishedAt, bridgeVersion } = {}) {
   version ??= execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
   publishedAt ??= new Date(execFileSync("git", ["show", "-s", "--format=%cI", "HEAD"],
     { cwd: root, encoding: "utf8" }).trim()).toISOString();
   if (!/^[a-f0-9]{40}$/.test(version) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(publishedAt) ||
-      !Number.isFinite(Date.parse(publishedAt))) throw new Error("Invalid release commit or date");
+      !Number.isFinite(Date.parse(publishedAt)) || bridgeVersion !== undefined &&
+      (!/^[a-f0-9]{40}$/.test(bridgeVersion) || bridgeVersion === version)) throw new Error("Invalid release commit or date");
   if (fs.existsSync(out) && fs.readdirSync(out).length) throw new Error("Release output directory must be empty");
   const files = {};
   const contents = {};
@@ -33,7 +35,26 @@ function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"
     `local launcher_source = [========[${launcher}]========]\n` +
     fs.readFileSync(path.join(root, "turtle", "install.lua"), "utf8");
   const manifest = { schema_version: 1, version, published_at: publishedAt, minimum_launcher: 1,
-    survey_protocol: 1, files };
+    survey_protocol: 1, update_manifest_protocol: 2,
+    ...(bridgeVersion ? { legacy_bridge: bridgeVersion } : {}), files };
+  let bridge;
+  const bridgeContents = {};
+  if (bridgeVersion) {
+    const bridgeFiles = {};
+    let bridgeTotal = 0;
+    for (const name of names.filter(name => name !== "survey.lua")) {
+      const bytes = Buffer.from(execFileSync("git", ["show", `${bridgeVersion}:turtle/${name}`],
+        { cwd: root, encoding: "utf8", maxBuffer: 262144 }).replace(/\r\n/g, "\n"), "utf8");
+      if (bytes.length < 1 || bytes.length > 131072) throw new Error(`Invalid bridge file: ${name}`);
+      bridgeTotal += bytes.length;
+      bridgeContents[name] = bytes;
+      bridgeFiles[name] = { bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    }
+    if (bridgeTotal > 524288) throw new Error("Bridge exceeds 512 KiB");
+    bridge = { schema_version: 1, version: bridgeVersion, minimum_launcher: 1, update_manifest_protocol: 2,
+      published_at: new Date(execFileSync("git", ["show", "-s", "--format=%cI", bridgeVersion],
+        { cwd: root, encoding: "utf8" }).trim()).toISOString(), files: bridgeFiles };
+  }
   const release = path.join(out, "releases", version);
   fs.mkdirSync(release, { recursive: true });
   fs.mkdirSync(path.join(out, "turtle"));
@@ -45,13 +66,19 @@ function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"
   const json = JSON.stringify(manifest) + "\n";
   fs.writeFileSync(path.join(release, "manifest.json"), json);
   fs.writeFileSync(path.join(out, "release.json"), json);
+  if (bridge) {
+    const directory = path.join(out, "releases", bridge.version);
+    fs.mkdirSync(directory);
+    for (const [name, bytes] of Object.entries(bridgeContents)) fs.writeFileSync(path.join(directory, name), bytes);
+    fs.writeFileSync(path.join(directory, "manifest.json"), JSON.stringify(bridge) + "\n");
+  }
   fs.writeFileSync(path.join(out, "install.lua"), installer);
   fs.writeFileSync(path.join(out, "index.html"),
     "2026Minecraft runtime downloads. Source and setup: https://github.com/Praxsta/2026Minecraft\n");
   return manifest;
 }
 if (require.main === module) {
-  const manifest = build();
+  const manifest = build({ bridgeVersion: legacyBridge });
   console.log(`Staged reviewed runtime release ${manifest.version} (${manifest.published_at})`);
 }
-module.exports = { build };
+module.exports = { build, legacyBridge };
