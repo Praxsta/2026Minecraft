@@ -60,6 +60,44 @@ bounds. Detected peripherals are protected, but undiscoverable modded machines
 cannot be guaranteed protection. Modded fluids use observed passability, not an
 ID whitelist; solid failed digs still pause with a reason.
 
+## Managed Geo Scanner survey
+
+The survey module is separate from mining. It requires an **already equipped**
+AP Geo Scanner and chunk controller, verified home/world/facing and explicitly
+approved survey/travel bounds. V1 never swaps equipment, digs, places, attacks,
+crafts or unloads items. It visits deterministic overlapping radius-eight
+viewpoints through inspected empty destinations only. A blocked viewpoint or
+return route pauses with its exact route retained; it does not excavate a path.
+Bounds are fixed for the mission (survey dimensions at most 128, volume 524288,
+256 scans; travel dimensions at most 160; Y -64..319).
+The current navigation contract has no shared prohibited-area registry: these
+approved travel bounds are the permission boundary, not a global exclusion-zone
+system. Approvals must not include areas that the turtle is forbidden to enter.
+
+Scans record **observed non-air blocks**, not certified clearance. Unreported
+cells remain unknown: a chunk controller does not prove that the entire scan cube
+is loaded. The air palette entry is a compact omission marker, not verified air.
+Actual movement is checked separately; scanner omissions never authorise travel.
+
+Each move, turn and scan consumes the shared physical lease. Scan cooldown uses
+two real seconds. The exact local journal retains origin, cursor, return route,
+unfinished intent and scan bytes. Authenticated, SHA256-correlated uploads use
+1024-byte fragments and require complete acknowledgement before advancing the
+scan cursor. HTTP fragments include header-size headroom under the 4096-byte
+limit. Interrupted uploads retry the same bytes rather than rescanning.
+
+Return restores home and facing, then pauses without depositing. Cancel confirms
+only after that return. Resume is explicit, including after boot. An interrupted
+read-only survey scan can be abandoned through fresh CMS calibration at its exact
+saved origin and facing: the original intent and attempt remain journalled,
+the cursor does not advance, and the turtle stays paused. Explicit Resume issues
+a new lease before scanning that viewpoint again; Cancel can instead return home.
+A retained valid payload retries its upload without rescanning. This exception
+does not reconcile mining's digs, inventory changes, swaps or paid scans.
+A compatible update can
+retain a paused home survey only with no unresolved action, pending scan/upload
+or cancellation. Ordinary reboot and conflicting physical missions remain blocked.
+
 ## Pause, cancel and recovery
 
 - **Return:** return along the retained route, deposit, then pause.
@@ -75,7 +113,7 @@ is made. Outages stop new starts when local authorisation expires.
 Every runtime restart or relay gap over 35 seconds requires fresh position/facing
 verification and calibration before physical work. GPS cannot establish heading.
 Interrupted moves need verified before/after reconciliation; uncertain digs,
-transfers, drops, scans or swaps also need inventory/equipment reconciliation.
+transfers, drops, paid scans or swaps also need inventory/equipment reconciliation.
 Coordinate calibration alone cannot repair item accounting.
 
 Keep `relay-navigation.json`, all other private journals/configuration and their
@@ -107,10 +145,18 @@ Do not bypass their dashboard update gate or install unpublished code by assumpt
 Verified obsolete releases are pruned on updates, retaining active/rollback code,
 private state and unverified directories. Routine updates do not replace the
 stable launcher. Failed download/hash/syntax checks retain the previous release.
+Survey releases add verified `survey.lua` and manifest `survey_protocol:1`.
+New updaters retain five-file rollback compatibility and reject a survey-retaining
+upgrade to a release without that protocol. Older five-file-only updaters reject
+the new six-file manifest: they need an approved one-time installer migration
+at a safely paused home, preserving every private journal, or a separately
+reviewed verified bridge release (not implemented). Direct CMS rollout is blocked
+on those clients. Do not rely on manual installation without explicit approval;
+publishing this source alone does not upgrade those turtles.
 
 ## Development and distribution
 
-- [turtle/](turtle/) contains relay, navigation, updater, launcher and standalone tracker.
+- [turtle/](turtle/) contains relay, navigation, survey, updater, launcher and standalone tracker.
 - [operator/](operator/) is reserved; no operator application is included.
 - [publish-runtime.cjs](tools/publish-runtime.cjs) builds the fixed-file Pages artifact.
 

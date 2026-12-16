@@ -1,6 +1,6 @@
 local M = {}
 M.BASE = "https://praxsta.github.io/2026Minecraft"
-M.names = {"relay.lua", "navigation.lua", "updater.lua", "sha256.lua", "launcher.lua"}
+M.names = {"relay.lua", "navigation.lua", "survey.lua", "updater.lua", "sha256.lua", "launcher.lua"}
 local allowed = {}
 for _, name in ipairs(M.names) do allowed[name] = true end
 local function fail(message) error(message, 0) end
@@ -25,7 +25,14 @@ function M.validate(m, version)
             not metadata.sha256:match("^[0-9a-f]+$") then fail("Invalid release file metadata") end
         count, total = count + 1, total + metadata.bytes
     end
-    if count ~= 5 or total > 524288 then fail("Invalid release size or file list") end
+    for _, name in ipairs({"relay.lua", "navigation.lua", "updater.lua", "sha256.lua", "launcher.lua"}) do
+        if not m.files[name] then fail("Missing required release file") end
+    end
+    if (count ~= 5 and count ~= 6) or total > 524288 or
+        (m.files["survey.lua"] and m.survey_protocol ~= 1) then fail("Invalid release size or file list") end
+    -- Stable launchers use this exact verified list after validating the manifest.
+    M.names = {"relay.lua", "navigation.lua", "updater.lua", "sha256.lua", "launcher.lua"}
+    if m.files["survey.lua"] then M.names[#M.names + 1] = "survey.lua" end
     return m
 end
 local function read_handle(handle, limit)
@@ -115,7 +122,7 @@ function M.prune(hash, incoming)
                     sleep(0)
                     count = count + 1
                 end
-                if count < 3 or count > 5 then fail("Unrecognized old release") end
+                if count < 3 or count > 6 then fail("Unrecognized old release") end
                 for _, name in ipairs(fs.list(directory)) do
                     if name ~= "manifest.json" and not manifest.files[name] then fail("Unmanaged files in old release") end
                 end
@@ -284,6 +291,10 @@ function M.new(deps)
         local step = "manifest download/validation"
         local ok = pcall(function()
             local manifest = M.manifest(journal.version)
+            if maintenance and maintenance.module == "survey" and
+                (manifest.survey_protocol ~= 1 or not manifest.files["survey.lua"]) then
+                fail("Target release cannot retain survey journal schema 1")
+            end
             -- Stable launchers are never replaced remotely, including by future releases.
             step = "stable launcher compatibility"
             M.verify("launcher.lua", M.read("/relay.lua", 131072), manifest.files["launcher.lua"], deps.hash)

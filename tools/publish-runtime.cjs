@@ -3,7 +3,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 
-const names = ["relay.lua", "navigation.lua", "updater.lua", "sha256.lua", "launcher.lua"];
+const names = ["relay.lua", "navigation.lua", "survey.lua", "updater.lua", "sha256.lua", "launcher.lua"];
 function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"), version, publishedAt } = {}) {
   version ??= execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
   publishedAt ??= new Date(execFileSync("git", ["show", "-s", "--format=%cI", "HEAD"],
@@ -32,7 +32,8 @@ function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"
     `local release_updater = (function()\n${contents["updater.lua"]}\nend)()\n` +
     `local launcher_source = [========[${launcher}]========]\n` +
     fs.readFileSync(path.join(root, "turtle", "install.lua"), "utf8");
-  const manifest = { schema_version: 1, version, published_at: publishedAt, minimum_launcher: 1, files };
+  const manifest = { schema_version: 1, version, published_at: publishedAt, minimum_launcher: 1,
+    survey_protocol: 1, files };
   const release = path.join(out, "releases", version);
   fs.mkdirSync(release, { recursive: true });
   fs.mkdirSync(path.join(out, "turtle"));

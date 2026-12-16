@@ -7,6 +7,7 @@ on:
       - turtle/tracker.lua
       - turtle/relay.lua
       - turtle/navigation.lua
+      - turtle/survey.lua
       - turtle/updater.lua
       - turtle/sha256.lua
       - turtle/launcher.lua

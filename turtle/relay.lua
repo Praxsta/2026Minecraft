@@ -93,9 +93,11 @@ local mining_wire_parameters
 local execution
 local update
 local runtime_identity
+local runtime_hash
 if fs.exists(sibling("updater.lua")) and fs.exists(sibling("sha256.lua")) then
     local updater = assert(loadfile(sibling("updater.lua")))()
     local hash = assert(loadfile(sibling("sha256.lua")))()
+    runtime_hash = hash
     runtime_identity = updater.identity(directory, hash)
     update = updater.new({read = restore_json, save = write_json, identity = runtime_identity,
         boot_id = boot_id, once = once, hash = hash, reboot = function() os.reboot() end})
@@ -118,6 +120,9 @@ if turtle then
                 mining_wire_parameters = value.managed and value.managed.parameters
             end,
             turtle = turtle, peripheral = peripheral, null = textutils.json_null, execution = execution, sleep = sleep,
+            survey_factory = execution and runtime_hash and fs.exists(sibling("survey.lua")) and
+                assert(loadfile(sibling("survey.lua")))() or nil,
+            hash = runtime_hash, encode = textutils.serializeJSON, now = function() return os.epoch("utc") end,
             update_recovery = update and update.recovery and update.recovery()})
     else
         print("WARNING: navigation.lua not installed; navigation capability disabled")
@@ -131,6 +136,9 @@ print(navigation and "Movement only by explicit bounded automation. Ctrl+T to st
 local function mining_wire()
     local progress = navigation and navigation.mining_progress and navigation.mining_progress()
     if not progress then return end
+    if navigation.survey_unfinished and navigation.survey_unfinished() and
+        navigation.mining_terminal_acknowledged and navigation.mining_terminal_acknowledged() and
+        ({completed = true, partial = true, cancelled = true, failed = true})[progress.state] then return end
     local parameters = mining_wire_parameters
     if progress.scan_candidates or progress.discarded or (parameters and parameters.overall_area) then
         local inventory = {}
@@ -156,6 +164,18 @@ local function mining_wire()
             if count and count > 0 then discarded[#discarded + 1] = {index, count} end
         end
         progress.discarded = discarded
+    end
+    return progress
+end
+
+local function survey_wire()
+    local progress = navigation and navigation.survey_progress and navigation.survey_progress()
+    if not progress then return end
+    if progress.state == "completed" or progress.state == "cancelled" then
+        local legacy = navigation.progress()
+        if navigation.survey_terminal_acknowledged and navigation.survey_terminal_acknowledged() and
+            ((navigation.mining_unfinished and navigation.mining_unfinished()) or
+                (legacy and (legacy.state == "running" or legacy.state == "returning"))) then return end
     end
     return progress
 end
@@ -196,6 +216,7 @@ local function snapshot()
                 report.mining_geo_protocol = 1
                 report.mining_discard_protocol = 2
             end
+            if execution and navigation.survey_progress then report.survey_protocol = 1 end
         end
     end
     if turtle then
@@ -211,6 +232,7 @@ local function snapshot()
         body = textutils.serializeJSON({device_id = config.device_id, report = report, ack = saved,
             automation = navigation and navigation.progress() or nil,
             mining = mining_wire(),
+            survey = survey_wire(),
             update = update and update.ack() or nil,
             rename_ack = rename_ack and rename_ack.label == report.label and rename_ack or nil,
             reboot_ack = reboot_state and reboot_state.phase ~= "confirmed" and {
@@ -222,6 +244,12 @@ end
 local function exchange()
     -- Snapshot and command processing share the executor lock; HTTP never holds it.
     local request = execution and execution.exclusive(snapshot) or snapshot()
+    if navigation and navigation.survey_progress and navigation.survey_progress() and
+        (navigation.survey_unfinished() or not navigation.survey_terminal_acknowledged()) then
+        if #request.body + #config.token + #request.url + 512 > 4096 then
+            error("Relay exchange exceeds 4096-byte request budget; stopped with all journals retained", 0)
+        end
+    end
     local started = os.epoch("utc")
     local response, reason, failure = http.post(request)
     if not response then
@@ -332,6 +360,7 @@ repeat
         if navigation then
             navigation.invalidate(reason)
             if navigation.reject_mining_checkpoint then navigation.reject_mining_checkpoint(reason) end
+            if navigation.survey_pause then navigation.survey_pause(reason, true) end
         end
         delay, wait = 10, 10
     elseif result then
@@ -341,23 +370,32 @@ repeat
         local function nonterminal(value)
             return type(value) == "table" and
                 ({queued = true, accepted = true, running = true, returning = true, cancelling = true,
-                    preparing = true, working = true, unloading = true, at_home = true, paused = true})[value.state]
+                    preparing = true, working = true, scanning = true, uploading = true,
+                    unloading = true, at_home = true, paused = true})[value.state]
         end
         local mining_status = navigation and (navigation.mining_status or navigation.mining_progress)
+        local survey_status = navigation and navigation.survey_status
+        local survey_busy = nonterminal(survey_status and survey_status()) or nonterminal(result.survey)
         local physical_busy = nonterminal(job) or nonterminal(result.job) or
             nonterminal(navigation and navigation.progress()) or nonterminal(result.automation) or
-            nonterminal(mining_status and mining_status()) or nonterminal(result.mining)
+            nonterminal(mining_status and mining_status()) or nonterminal(result.mining) or survey_busy
+        if survey_busy and (nonterminal(job) or nonterminal(result.job) or
+            nonterminal(mining_status and mining_status()) or nonterminal(result.mining) or
+            (type(result.automation) == "table" and result.automation.kind ~= "calibrate" and nonterminal(result.automation))) then
+            error("Survey conflicts with other unfinished work; refusing physical execution", 0)
+        end
         if update then
+            local retained_remote = survey_busy and result.survey or result.mining
             local retained = navigation and navigation.update_ready and
-                type(result.mining) == "table" and navigation.update_ready(result.mining)
+                type(retained_remote) == "table" and navigation.update_ready(retained_remote)
             local busy = nonterminal(job) or nonterminal(result.job) or
                 nonterminal(navigation and navigation.progress()) or nonterminal(result.automation) or
-                (not retained and (nonterminal(mining_status and mining_status()) or nonterminal(result.mining))) or
+                (not retained and (nonterminal(mining_status and mining_status()) or nonterminal(result.mining) or survey_busy)) or
                 (reboot_state and reboot_state.phase ~= "confirmed") or
                 (result.reboot ~= nil and result.reboot ~= textutils.json_null) or result.reboot_status == "accepted"
             local maintenance = not busy and retained and type(result.update) == "table" and
                 (result.update.state == "queued" or result.update.state == "accepted") and
-                navigation.update_checkpoint and navigation.update_checkpoint(result.mining) or nil
+                navigation.update_checkpoint and navigation.update_checkpoint(retained_remote) or nil
             acknowledge_now = update.apply(result.update, result.update_status, result.server_time_ms, busy, maintenance) or acknowledge_now
         end
         local rename = result.rename
@@ -431,13 +469,18 @@ repeat
             else print("Expired reboot ignored") end
         end
         if navigation then
-            if execution then execution.receive(result.mining, started, result.server_time_ms) end
+            if execution then
+                local active_remote = survey_busy and result.survey or result.mining
+                execution.receive(active_remote, started, result.server_time_ms)
+            end
             if navigation.acknowledge_mining then navigation.acknowledge_mining(result.mining) end
+            if navigation.acknowledge_survey then navigation.acknowledge_survey(result.survey) end
             if result.movement_calibration_required then
                 navigation.invalidate("Offline/restart detected; verify coordinates and recalibrate facing")
             end
             navigation.apply(result.automation, result.server_time_ms, result.automation_status)
             if navigation.apply_mining then navigation.apply_mining(result.mining, result.server_time_ms) end
+            if navigation.apply_survey then navigation.apply_survey(result.survey, result.server_time_ms) end
         end
     else
         print("Relay unavailable: " .. tostring(reason))
@@ -447,12 +490,40 @@ repeat
     end
     end
     if execution then execution.exclusive(accept) else accept() end
+    if result and result.exchange_status ~= "rejected" and navigation and navigation.survey_upload_request then
+        local fragment = execution.exclusive(navigation.survey_upload_request)
+        if fragment then
+            fragment.device_id = config.device_id
+            local body = textutils.serializeJSON(fragment)
+            local url = config.endpoint .. "/api/survey/data"
+            -- Includes the credential, URL and headroom for CC's generated HTTP headers.
+            if #body + #config.token + #url + 512 > 4096 then
+                execution.exclusive(function() navigation.survey_pause("Survey HTTP fragment exceeds 4096-byte request budget") end)
+            else
+                local handle, _, failure = http.post({url = url, redirect = false, timeout = 15,
+                    headers = {["Authorization"] = "Bearer " .. config.token, ["Content-Type"] = "application/json"},
+                    body = body})
+                if handle then
+                    local content = handle.readAll()
+                    handle.close()
+                    local ok, response = pcall(textutils.unserializeJSON, content)
+                    if ok then execution.exclusive(function() navigation.survey_upload_ack(fragment, response) end) end
+                elseif failure then failure.close() end
+            end
+        end
+    end
     if not once and not acknowledge_now then wait_with_progress(wait) end
 until once
 end
 if execution then
     parallel.waitForAny(relay_loop, function()
         execution.worker(function(remote)
+            if navigation.survey_unfinished and navigation.survey_unfinished() then
+                local before = navigation.survey_status()
+                navigation.apply_survey(remote, os.epoch("utc"))
+                local after = navigation.survey_status()
+                return navigation.survey_can_continue() and before and after and after.revision > before.revision
+            end
             local before = navigation.mining_status()
             navigation.apply_mining(remote, os.epoch("utc"))
             local after = navigation.mining_status()

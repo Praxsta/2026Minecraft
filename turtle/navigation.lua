@@ -407,7 +407,7 @@ local function managed_mining(s, deps, save)
             if not allowed_slots[slot] or type(item) ~= "table" or item.slot ~= tonumber(slot) or
                 not registry(item.item) or not integer(item.count, 1, 64) then invalid() end
         end
-        if not s.location or (s.location.confidence ~= "uncertain" and
+        if not s.location or (not (mining_terminal[m.state] and s.survey) and s.location.confidence ~= "uncertain" and
             not same_position(route_end(m.home, m.route), s.location)) then invalid() end
     end
     s.managed_history = s.managed_history or {}
@@ -537,6 +537,14 @@ local function managed_mining(s, deps, save)
         if sent and sent.revision == remote.ack_revision then
             acknowledged_route, acknowledged_revision = sent.route, sent.revision
         end
+        if mining_terminal[m.state] and remote.state == m.state and remote.ack_revision == m.revision and
+            m.terminal_ack_revision ~= m.revision then
+            m.terminal_ack_revision = m.revision
+            save()
+        end
+    end
+    function self.terminal_acknowledged()
+        return m and mining_terminal[m.state] and m.terminal_ack_revision == m.revision
     end
     function self.reject_checkpoint(reason)
         acknowledged_route, acknowledged_revision = "", nil
@@ -1395,17 +1403,21 @@ function M.new(deps)
             local vector = headings[expected.heading]
             expected.position.x = expected.position.x + vector[1] * m.distance
             expected.position.z = expected.position.z + vector[2] * m.distance
-            if (not s.managed or active[m.state]) and s.location.confidence ~= "uncertain" and
+            if ((not s.managed and not s.survey) or active[m.state]) and s.location.confidence ~= "uncertain" and
                 not same(expected, s.location) then invalid() end
         elseif m.kind == "mine" and m.state ~= "blocked" and m.state ~= "failed" then
             invalid()
         elseif m.kind == "calibrate" and (active[m.state] or not s.location or
-            (not s.managed and not same(m.parameters, s.location))) then
+            (not s.managed and not s.survey and not same(m.parameters, s.location))) then
             invalid()
         end
     end
     local function save() deps.save(filename, s) end
     local managed = managed_mining(s, deps, save)
+    if s.survey and not deps.survey_factory then
+        error("Retained survey requires the verified survey runtime; refusing startup", 0)
+    end
+    local survey = deps.survey_factory and deps.survey_factory.new(s, deps, save)
     local function stop(detail)
         if s.mission then
             s.mission.state, s.mission.detail = "blocked", string.sub(detail, 1, 256)
@@ -1414,10 +1426,12 @@ function M.new(deps)
     end
     if s.intent ~= nil then
         local managed_intent = type(s.intent) == "table" and managed.intent_valid(s.intent)
-        if not managed_intent and (type(s.intent) ~= "table" or not m or not uuid(s.intent.id) or
+        local survey_intent = survey and survey.intent_valid(s.intent)
+        if not managed_intent and not survey_intent and (type(s.intent) ~= "table" or not m or not uuid(s.intent.id) or
             not ({forward = true, back = true, dig = true, dropDown = true})[s.intent.action]) then invalid() end
         if s.location then s.location.confidence = "uncertain" end
-        if managed_intent then managed.pause("Interrupted action; verify position/inventory before recovery", true)
+        if survey_intent then survey.pause("Interrupted survey action; verify outcome before recovery", true)
+        elseif managed_intent then managed.pause("Interrupted action; verify position/inventory before recovery", true)
         else stop("Interrupted action; position/inventory uncertain. Operator calibration required") end
     end
     local self = {}
@@ -1428,15 +1442,19 @@ function M.new(deps)
             local changed = s.location.confidence ~= "uncertain" or s.safety_reason ~= reason
             s.location.confidence, s.safety_reason = "uncertain", reason
             managed.pause(reason, true)
+            if survey then survey.pause(reason, true) end
             if s.mission and active[s.mission.state] then stop(reason)
             elseif changed then save() end
         end
     end
     local recovery = deps.update_recovery
-    local recovering = type(recovery) == "table" and s.managed and s.managed.state == "paused" and
+    local survey_recovering = type(recovery) == "table" and recovery.module == "survey" and survey and
+        s.survey and recovery.id == s.survey.id and recovery.revision == s.survey.revision and
+        location(recovery.location) and same(recovery.location, s.location) and survey.update_ready()
+    local recovering = survey_recovering or (type(recovery) == "table" and s.managed and s.managed.state == "paused" and
         not (s.mission and active[s.mission.state]) and
         recovery.id == s.managed.id and recovery.revision == s.managed.revision and
-        location(recovery.location) and same(recovery.location, s.location) and managed.update_ready()
+        location(recovery.location) and same(recovery.location, s.location) and managed.update_ready())
     if recovering then
         recovery_confidence = s.location.confidence
         s.location.confidence = "uncertain"
@@ -1450,17 +1468,38 @@ function M.new(deps)
     end
     self.mining_progress = managed.progress
     self.mining_status = managed.status
-    self.apply_mining = managed.apply
+    function self.apply_mining(remote, server_time)
+        if survey and survey.unfinished() and type(remote) == "table" and remote ~= deps.null and
+            not mining_terminal[remote.state] then
+            error("Managed survey unfinished; refusing conflicting mining", 0)
+        end
+        return managed.apply(remote, server_time)
+    end
     self.acknowledge_mining = managed.acknowledge
     self.reject_mining_checkpoint = managed.reject_checkpoint
     self.mining_unfinished = managed.unfinished
     self.mining_can_continue = managed.can_continue
+    self.mining_terminal_acknowledged = managed.terminal_acknowledged
+    if survey then
+        self.survey_progress, self.survey_status = survey.progress, survey.status
+        self.apply_survey, self.survey_unfinished = survey.apply, survey.unfinished
+        self.survey_can_continue = survey.can_continue
+        self.survey_upload_request, self.survey_upload_ack = survey.upload_request, survey.upload_ack
+        self.survey_pause = survey.pause
+        self.acknowledge_survey, self.survey_terminal_acknowledged = survey.acknowledge, survey.terminal_acknowledged
+    end
     function self.update_ready(remote)
         if s.intent or (s.mission and active[s.mission.state]) then return false end
+        if survey and survey.unfinished() then
+            return not managed.unfinished() and survey.update_ready(remote)
+        end
         return managed.update_ready(remote)
     end
     function self.update_checkpoint(remote)
-        if self.update_ready(remote) then return managed.update_checkpoint(remote) end
+        if self.update_ready(remote) then
+            if survey and survey.unfinished() then return survey.update_checkpoint(remote) end
+            return managed.update_checkpoint(remote)
+        end
     end
     function self.observe_gps(x, y, z)
         if recovery_confidence then
@@ -1678,6 +1717,10 @@ function M.new(deps)
                 state = "running", steps = 0, detail = ""}
             s.mission = task
             if task.kind == "calibrate" then
+                if survey then
+                    local ok, reason = survey.recalibrate(task.parameters)
+                    if not ok then stop(reason); return end
+                end
                 local ok, reason = managed.recalibrate(task.parameters)
                 if not ok then stop(reason); return end
                 s.location = copy(task.parameters)
@@ -1689,6 +1732,7 @@ function M.new(deps)
                 return
             end
             if managed.unfinished() then stop("Managed mining mission unfinished; use its Return or Resume controls"); return end
+            if survey and survey.unfinished() then stop("Managed survey unfinished; use its Return or Resume controls"); return end
             if not trusted(s.location) or s.intent then stop("Manual calibration required"); return end
             task.home, task.distance, task.outbound, task.actions = copy(s.location), 0, 0, 0
             task.phase = inventory() > 0 and "preparing" or "outbound"

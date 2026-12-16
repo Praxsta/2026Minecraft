@@ -1,0 +1,518 @@
+-- Managed non-destructive surveys. Physical truth remains in the navigation journal.
+local M = {}
+local vectors = {N = {0, 0, -1}, E = {1, 0, 0}, S = {0, 0, 1},
+    W = {-1, 0, 0}, U = {0, 1, 0}, D = {0, -1, 0}}
+local headings = {north = 0, east = 1, south = 2, west = 3}
+local names = {"north", "east", "south", "west"}
+local facing = {N = "north", E = "east", S = "south", W = "west"}
+local inverse = {N = "S", E = "W", S = "N", W = "E", U = "D", D = "U"}
+local states = {running = true, scanning = true, uploading = true, returning = true,
+    paused = true, completed = true, cancelled = true}
+local events = {[""] = true, prepared = true, scan_ready = true, scanned = true,
+    uploaded = true, arrived = true, blocked = true, verification_required = true}
+local function copy(t)
+    if type(t) ~= "table" then return t end
+    local r = {}; for k, v in pairs(t) do r[k] = copy(v) end; return r
+end
+local function int(n, a, b) return type(n) == "number" and n % 1 == 0 and n >= a and n <= b end
+local function uuid(s)
+    return type(s) == "string" and #s == 36 and s:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") ~= nil
+end
+local function point(p)
+    return type(p) == "table" and int(p.x, -30000000, 30000000) and
+        int(p.y, -64, 319) and int(p.z, -30000000, 30000000)
+end
+local function equal(a, b) return a and b and a.x == b.x and a.y == b.y and a.z == b.z end
+local function inside(p, b)
+    return point(p) and p.x >= b.min.x and p.x <= b.max.x and
+        p.y >= b.min.y and p.y <= b.max.y and p.z >= b.min.z and p.z <= b.max.z
+end
+local function box(b, maximum)
+    if type(b) ~= "table" or not point(b.min) or not point(b.max) then return false end
+    local volume = 1
+    for _, k in ipairs({"x", "y", "z"}) do
+        local n = b.max[k] - b.min[k] + 1
+        if n < 1 or n > maximum then return false end
+        volume = volume * n
+    end
+    return volume
+end
+local function axis(a, b)
+    if b - a <= 16 then return {math.floor((a + b) / 2)} end
+    local r = {a + 8}
+    while r[#r] + 8 < b do r[#r + 1] = math.min(r[#r] + 16, b - 8) end
+    return r
+end
+function M.centres(parameters)
+    local b = parameters.bounds
+    local xs, ys, zs = axis(b.min.x, b.max.x), axis(b.min.y, b.max.y), axis(b.min.z, b.max.z)
+    local r = {}
+    for yi, y in ipairs(ys) do
+        local layer = {}
+        for zi = 1, #zs do
+            for xi = 1, #xs do
+                layer[#layer + 1] = {x = xs[zi % 2 == 1 and xi or #xs - xi + 1], y = y, z = zs[zi]}
+            end
+        end
+        for i = 1, #layer do r[#r + 1] = layer[yi % 2 == 1 and i or #layer - i + 1] end
+    end
+    return r
+end
+local function parameters(p)
+    local volume = type(p) == "table" and box(p.bounds, 128)
+    return volume and volume <= 524288 and p.radius == 8 and box(p.travel_bounds, 160) and
+        inside(p.bounds.min, p.travel_bounds) and inside(p.bounds.max, p.travel_bounds) and #M.centres(p) <= 256
+end
+local function same_parameters(a, b)
+    return parameters(a) and parameters(b) and a.radius == b.radius and
+        equal(a.bounds.min, b.bounds.min) and equal(a.bounds.max, b.bounds.max) and
+        equal(a.travel_bounds.min, b.travel_bounds.min) and equal(a.travel_bounds.max, b.travel_bounds.max)
+end
+local function same_home(a, b)
+    return a and b and equal(a.position, b.position) and a.heading == b.heading and
+        a.world_id == b.world_id and a.dimension == b.dimension
+end
+local function location(l)
+    return type(l) == "table" and point(l.position) and headings[l.heading] ~= nil and
+        type(l.world_id) == "string" and #l.world_id > 0 and #l.world_id <= 64 and
+        l.world_id:match("^[%w_%-]+$") and type(l.dimension) == "string" and
+        #l.dimension <= 128 and l.dimension:match("^[a-z0-9_.%-]+:[a-z0-9_./%-]+$")
+end
+local function trusted(l)
+    return location(l) and ({manual = true, gps = true, tracked = true})[l.confidence]
+end
+local function canonical(block)
+    if type(block) ~= "table" or type(block.name) ~= "string" or #block.name > 128 or
+        not block.name:match("^[a-z0-9_.%-]+:[a-z0-9_./%-]+$") then error("Invalid scanner block name", 0) end
+    local keys, values = {}, {}
+    if block.state ~= nil then
+        if type(block.state) ~= "table" then error("Invalid scanner block state", 0) end
+        for k, v in pairs(block.state) do
+            if type(k) ~= "string" or not k:match("^[a-z0-9_]+$") or #k > 64 or
+                (type(v) ~= "string" and type(v) ~= "boolean" and type(v) ~= "number") then
+                error("Invalid scanner block state property", 0)
+            end
+            if type(v) == "number" and not int(v, -2147483648, 2147483647) then
+                error("Invalid numeric scanner state value", 0)
+            end
+            local value = type(v) == "number" and string.format("%.0f", v) or tostring(v)
+            if #value > 64 or not value:match("^[a-z0-9_.%-]+$") then error("Invalid scanner state value", 0) end
+            keys[#keys + 1], values[k] = k, value
+        end
+    end
+    table.sort(keys)
+    local properties = {}
+    for _, k in ipairs(keys) do properties[#properties + 1] = k .. "=" .. values[k] end
+    local name = block.name .. (#keys > 0 and ("[" .. table.concat(properties, ",") .. "]") or "")
+    if #name > 256 then error("Scanner block state exceeds 256 bytes", 0) end
+    return name
+end
+function M.encode(blocks, encode)
+    if type(blocks) ~= "table" then error("Scanner did not return a block list", 0) end
+    local grid, palette, ids, count = {}, {"minecraft:air"}, {["minecraft:air"] = 0}, 0
+    for k, b in pairs(blocks) do
+        count = count + 1
+        if not int(k, 1, 4913) or type(b) ~= "table" or
+            not int(b.x, -8, 8) or not int(b.y, -8, 8) or not int(b.z, -8, 8) then
+            error("Invalid scanner coordinate/list", 0)
+        end
+        local index = (b.y + 8) * 289 + (b.z + 8) * 17 + b.x + 9
+        if grid[index] ~= nil then error("Duplicate scanner coordinate", 0) end
+        grid[index] = canonical(b)
+    end
+    if count ~= #blocks then error("Sparse scanner block list", 0) end
+    local runs, previous, length = {}, nil, 0
+    for i = 1, 4913 do
+        local name = grid[i] or "minecraft:air"
+        local id = ids[name]
+        if id == nil then
+            if #palette >= 512 then error("Scan palette exceeds 512 states", 0) end
+            id = #palette; ids[name] = id; palette[#palette + 1] = name
+        end
+        if id == previous then length = length + 1
+        else
+            if previous ~= nil then runs[#runs + 1], runs[#runs + 2] = length, previous end
+            previous, length = id, 1
+        end
+    end
+    runs[#runs + 1], runs[#runs + 2] = length, previous
+    local data = encode({palette = palette, runs = runs})
+    if type(data) ~= "string" or #data > 131072 then error("Scan exceeds bounded payload limit", 0) end
+    return data
+end
+function M.new(s, deps, save)
+    local self, m, remote = {}, s.survey, nil
+    local runner, turtle = deps.execution, deps.turtle
+    local function invalid() error("Invalid survey journal; inspect relay-navigation.json", 0) end
+    local function route_end(home, route)
+        local p = copy(home.position)
+        for c in route:gmatch(".") do
+            local v = vectors[c]; p.x, p.y, p.z = p.x + v[1], p.y + v[2], p.z + v[3]
+            if not inside(p, m.parameters.travel_bounds) then invalid() end
+        end
+        return p
+    end
+    if m ~= nil then
+        if type(m) ~= "table" or m.version ~= 1 or not uuid(m.id) or not parameters(m.parameters) or
+            not location(m.home) or not inside(m.home.position, m.parameters.travel_bounds) or not states[m.state] or
+            not events[m.event] or type(m.detail) ~= "string" or #m.detail > 256 or
+            not int(m.revision, 1, 2000000000) or not int(m.steps, 0, 1000000) or
+            not int(m.directive_revision, 1, 2000000000) or
+            not int(m.cursor, 0, #M.centres(m.parameters)) or type(m.route) ~= "string" or
+            #m.route > 16384 or m.route:find("[^NESWUD]") or
+            type(m.cancel_requested) ~= "boolean" or type(m.last_scan_ms) ~= "number" then invalid() end
+        if not location(s.location) or ((m.state ~= "completed" and m.state ~= "cancelled") and s.location.confidence ~= "uncertain" and
+            not equal(route_end(m.home, m.route), s.location.position)) then invalid() end
+        if m.payload then
+            if type(m.payload) ~= "table" or type(m.payload.data) ~= "string" or #m.payload.data > 131072 or
+                type(m.payload.digest) ~= "string" or not m.payload.digest:match("^[0-9a-f]+$") or
+                #m.payload.digest ~= 64 or deps.hash.digest(m.payload.data) ~= m.payload.digest or
+                not inside(m.payload.origin, m.parameters.travel_bounds) or
+                not equal(m.payload.origin, M.centres(m.parameters)[m.cursor + 1]) or
+                (m.payload.upload_revision ~= nil and not int(m.payload.upload_revision, 1, m.revision)) or
+                not int(m.payload.part, 1, math.ceil(#m.payload.data / 1024)) then invalid() end
+        end
+    end
+    s.survey_history = s.survey_history or {}
+    if type(s.survey_history) ~= "table" or #s.survey_history > 32 then invalid() end
+    for _, id in ipairs(s.survey_history) do if not uuid(id) then invalid() end end
+    local function flush(defer_save)
+        m.revision = m.revision + 1
+        if m.revision > 2000000000 then error("Survey checkpoint counter exhausted", 0) end
+        if not defer_save then save() end
+    end
+    local function phase(state, event, detail, defer_save)
+        m.state, m.event, m.detail = state, event, string.sub(detail or "", 1, 256)
+        flush(defer_save)
+    end
+    function self.unfinished() return m and m.state ~= "completed" and m.state ~= "cancelled" end
+    function self.pause(detail, uncertain)
+        if not self.unfinished() then return end
+        if runner then runner.stop() end
+        local event = uncertain and "verification_required" or "blocked"
+        if m.state == "paused" and m.event == event and m.detail == detail then return end
+        phase("paused", event, detail)
+    end
+    function self.intent_valid(intent)
+        if not (m and type(intent) == "table" and intent.module == "survey" and intent.id == m.id and
+            ({forward = true, up = true, down = true, turnLeft = true, turnRight = true, scan = true})[intent.action] and
+            location(intent.before) and location(intent.after) and
+            type(intent.route_before) == "string" and type(intent.route_after) == "string" and
+            #intent.route_before <= 16384 and #intent.route_after <= 16384 and
+            not intent.route_before:find("[^NESWUD]") and not intent.route_after:find("[^NESWUD]") and
+            intent.steps == m.steps and intent.route_before == m.route and same_home(intent.before, s.location)) then return false end
+        return equal(route_end(m.home, intent.route_before), intent.before.position) and
+            equal(route_end(m.home, intent.route_after), intent.after.position)
+    end
+    function self.recalibrate(value)
+        if not self.unfinished() then return true end
+        if not same_home({position = value.position, heading = value.heading,
+            world_id = value.world_id, dimension = value.dimension},
+            {position = s.location.position, heading = s.location.heading,
+                world_id = m.home.world_id, dimension = m.home.dimension}) and not s.intent then
+            return false, "Survey calibration must match retained physical journal"
+        end
+        if s.intent then
+            local intent = s.intent
+            if not self.intent_valid(intent) then
+                return false, "Interrupted survey action does not match the retained journal"
+            end
+            if intent.action == "scan" then
+                if not same_home(value, intent.before) or not same_home(intent.before, intent.after) or
+                    intent.route_before ~= intent.route_after or
+                    not equal(value.position, M.centres(m.parameters)[m.cursor + 1]) then
+                    return false, "Read-only scan recovery requires fresh calibration at the exact retained origin and facing"
+                end
+                local lease_mission, directive
+                if type(intent.execution_lease_id) == "string" then
+                    lease_mission, directive = intent.execution_lease_id:match("^([%x%-]+):(%d+):%d+$")
+                    directive = tonumber(directive)
+                end
+                if lease_mission ~= m.id or not int(directive, 1, 2000000000) or
+                    (intent.directive_revision ~= nil and intent.directive_revision ~= directive) or
+                    (intent.scan_index ~= nil and intent.scan_index ~= m.cursor) or m.steps >= 1000000 then
+                    return false, "Interrupted scan lacks its original bounded execution evidence"
+                end
+                m.scan_recoveries = m.scan_recoveries or {}
+                m.scan_recoveries[#m.scan_recoveries + 1] = {
+                    intent = copy(intent), outcome = "abandoned_unconfirmed", verified_at_ms = deps.now(),
+                    checkpoint = self.progress(), retained_payload_digest = m.payload and m.payload.digest}
+                if #m.scan_recoveries > 32 then table.remove(m.scan_recoveries, 1) end
+                m.abandoned_scan_attempts = (m.abandoned_scan_attempts or 0) + 1
+                m.route, m.steps = intent.route_before, intent.steps + 1
+                m.directive_revision, m.execution_lease_id = directive, intent.execution_lease_id
+                m.last_scan_ms = deps.now()
+                s.location, s.intent = copy(value), nil
+                if runner then runner.stop() end
+                -- Navigation commits the completed calibration and reconciliation atomically.
+                phase("paused", "", "Read-only scan attempt abandoned at verified origin; explicit Resume or Cancel required", true)
+                return true
+            end
+            if same_home(value, intent.before) then
+                m.route = intent.route_before
+            elseif same_home(value, intent.after) then
+                m.route, m.steps = intent.route_after, intent.steps + 1
+                m.execution_lease_id = intent.execution_lease_id
+            else return false, "Calibration does not match interrupted survey action endpoints" end
+            s.location, s.intent = copy(value), nil
+            phase("paused", "blocked", "Physical outcome reconciled; explicit Resume required", true)
+        else
+            if runner then runner.stop() end
+            phase("paused", "", "Survey position verified; explicit Resume or Cancel required", true)
+        end
+        return true
+    end
+    function self.progress()
+        if not m then return end
+        local observed = self.unfinished() and s.location or m.home
+        return {id = m.id, revision = m.revision, steps = m.steps,
+            directive_revision = m.directive_revision, execution_lease_id = m.execution_lease_id,
+            state = m.state, event = m.event, detail = m.detail, position = copy(observed.position),
+            heading = observed.heading, cursor = m.cursor, scan_index = m.cursor}
+    end
+    self.status = self.progress
+    function self.acknowledge(control)
+        if m and not self.unfinished() and type(control) == "table" and control.id == m.id and
+            control.state == m.state and control.ack_revision == m.revision and m.terminal_ack_revision ~= m.revision then
+            m.terminal_ack_revision = m.revision
+            save()
+        end
+    end
+    function self.terminal_acknowledged()
+        return m and not self.unfinished() and m.terminal_ack_revision == m.revision
+    end
+    local function equipped()
+        if type(turtle.getEquippedLeft) ~= "function" or type(turtle.getEquippedRight) ~= "function" then return false end
+        local a, b = turtle.getEquippedLeft(), turtle.getEquippedRight()
+        a, b = a and a.name, b and b.name
+        return (a == "advancedperipherals:geo_scanner" and b == "advancedperipherals:chunk_controller") or
+            (b == "advancedperipherals:geo_scanner" and a == "advancedperipherals:chunk_controller")
+    end
+    function self.update_ready(control)
+        return self.unfinished() and m.state == "paused" and not m.cancel_requested and not s.intent and
+            not m.payload and m.route == "" and trusted(s.location) and same_home(s.location, m.home) and
+            m.event ~= "verification_required" and equipped() and
+            (control == nil or (type(control) == "table" and control.id == m.id and control.command == "pause" and
+                control.state == "paused" and not control.cancel_requested and control.ack_revision == m.revision and
+                same_parameters(control.parameters, m.parameters) and same_home(control.home, m.home)))
+    end
+    function self.update_checkpoint(control)
+        if self.update_ready(control) then
+            return {module = "survey", id = m.id, revision = m.revision, location = copy(s.location)}
+        end
+    end
+    local function safe()
+        if not trusted(s.location) or s.intent then self.pause("Verify survey position and heading before Resume", true); return end
+        if not equipped() then self.pause("Equipped Geo Scanner and chunk controller required; no equipment swapping"); return end
+        local scanner = deps.peripheral and deps.peripheral.find and deps.peripheral.find("geo_scanner")
+        if not scanner or type(scanner.scanBlocks) ~= "function" then self.pause("Geo Scanner scanBlocks API unavailable"); return end
+        if not inside(s.location.position, m.parameters.travel_bounds) then self.pause("Outside approved travel bounds", true); return end
+        return true
+    end
+    local function action(name, after, route, execute)
+        if m.steps >= 1000000 then self.pause("Survey total action budget exhausted"); return end
+        local fuel = turtle.getFuelLevel()
+        if fuel ~= "unlimited" and (type(fuel) ~= "number" or fuel < #m.route) then
+            self.pause("Insufficient fuel for retained safe return"); return
+        end
+        if not runner.ready(remote, m.steps) then return end
+        s.intent = {module = "survey", id = m.id, action = name, before = copy(s.location), after = copy(after),
+            route_before = m.route, route_after = route, steps = m.steps,
+            directive_revision = remote.directive_revision, scan_index = m.cursor,
+            execution_lease_id = remote.execution_lease and remote.execution_lease.id}
+        save()
+        local lease = runner.take(remote, m.steps)
+        if not lease then s.intent = nil; save(); return end
+        local ok, result, detail = pcall(execute)
+        if not ok then
+            s.location.confidence = "uncertain"
+            self.pause("Survey action outcome uncertain: " .. tostring(result), true)
+            error("Survey action outcome uncertain; retained intent", 0)
+        end
+        m.steps, m.execution_lease_id = m.steps + 1, lease
+        if result then
+            s.location, m.route = after, route
+            s.location.confidence = "tracked"
+            if name == "scan" then
+                local encoded, data = pcall(M.encode, result, deps.encode)
+                if not encoded then
+                    s.intent = nil
+                    m.last_scan_ms = deps.now()
+                    self.pause("Invalid scanner result: " .. tostring(data)); return
+                end
+                m.payload = {data = data, digest = deps.hash.digest(data), origin = copy(s.location.position), part = 1}
+                m.last_scan_ms, m.state, m.event = deps.now(), "uploading", "scanned"
+                runner.stop()
+            else m.event, m.detail = "", "" end
+        else
+            m.state, m.event, m.detail = "paused", "blocked", string.sub(name .. " failed: " .. tostring(detail), 1, 256)
+            runner.stop()
+        end
+        s.intent = nil
+        flush()
+    end
+    local function turn(heading)
+        if s.location.heading == heading then return false end
+        local right = (headings[heading] - headings[s.location.heading]) % 4
+        local name = right == 3 and "turnLeft" or "turnRight"
+        local after = copy(s.location)
+        after.heading = names[(headings[after.heading] + (name == "turnLeft" and 3 or 1)) % 4 + 1]
+        action(name, after, m.route, turtle[name])
+        return true
+    end
+    local function move(direction, returning)
+        if facing[direction] and turn(facing[direction]) then return end
+        local suffix = direction == "U" and "Up" or direction == "D" and "Down" or ""
+        local name = suffix == "" and "forward" or suffix:lower()
+        local after, v = copy(s.location), vectors[direction]
+        local p = after.position
+        p.x, p.y, p.z = p.x + v[1], p.y + v[2], p.z + v[3]
+        if not inside(p, m.parameters.travel_bounds) then self.pause("Movement exceeds approved travel bounds"); return end
+        local found, block = turtle["inspect" .. suffix]()
+        if type(found) ~= "boolean" or (found and (type(block) ~= "table" or type(block.name) ~= "string")) or
+            (not found and block ~= "No block to inspect") then self.pause("Cannot verify non-destructive destination"); return end
+        if found then self.pause("Blocked/inaccessible survey viewpoint; no digging permitted"); return end
+        local fuel = turtle.getFuelLevel()
+        if fuel ~= "unlimited" and (type(fuel) ~= "number" or fuel < (returning and #m.route or #m.route + 2)) then
+            self.pause("Insufficient fuel for exact safe return"); return
+        end
+        local route = returning and m.route:sub(1, -2) or m.route .. direction
+        if #route > 16384 then self.pause("Survey return-route budget reached"); return end
+        action(name, after, route, turtle[name])
+    end
+    function self.apply(control)
+        if control == nil or control == deps.null then
+            if self.unfinished() then self.pause("CMS survey missing; retained checkpoint requires recovery") end
+            return
+        end
+        if not runner or type(control) ~= "table" or not uuid(control.id) or not parameters(control.parameters) or
+            not location(control.home) or not inside(control.home.position, control.parameters.travel_bounds) or
+            control.execution_protocol ~= 1 or not int(control.ack_revision, 0, 2000000000) or
+            not int(control.ack_steps, 0, 2000000000) or not int(control.directive_revision, 1, 2000000000) or
+            type(control.expires_at_ms) ~= "number" or control.expires_at_ms ~= control.expires_at_ms or
+            not ({queued = true, running = true, returning = true, cancelling = true,
+                paused = true, completed = true, cancelled = true})[control.state] or
+            not ({prepare = true, work = true, return_ = true, pause = true,
+                complete = true, completed = true, cancelled = true})[
+                control.command == "return" and "return_" or control.command] then
+            error("Invalid managed survey control", 0)
+        end
+        remote = control
+        if not m or m.id ~= control.id then
+            for _, id in ipairs(s.survey_history) do if id == control.id then return end end
+            if self.unfinished() or (s.managed and not ({completed = true, partial = true, cancelled = true, failed = true})[s.managed.state]) or
+                (s.mission and ({running = true, returning = true})[s.mission.state]) then
+                error("Conflicting physical mission; refusing survey", 0)
+            end
+            if control.command ~= "prepare" or control.state ~= "queued" or
+                control.ack_revision ~= 0 or control.ack_steps ~= 0 or control.expires_at_ms <= deps.now() then return end
+            if not trusted(s.location) or s.intent or not same_home(s.location, control.home) then
+                error("Survey requires trusted matching home", 0)
+            end
+            if m then
+                s.survey_history[#s.survey_history + 1] = m.id
+                if #s.survey_history > 32 then table.remove(s.survey_history, 1) end
+            end
+            m = {version = 1, id = control.id, parameters = copy(control.parameters), home = copy(control.home),
+                state = "running", event = "prepared", detail = "", revision = 1, steps = 0, cursor = 0, route = "",
+                directive_revision = control.directive_revision, cancel_requested = false, last_scan_ms = -2000}
+            s.survey = m
+            save()
+            safe()
+            return
+        end
+        if not same_parameters(m.parameters, control.parameters) or not same_home(m.home, control.home) then
+            self.pause("Survey immutable mission parameters/home changed"); return
+        end
+        if not self.unfinished() then
+            runner.stop()
+            if m.state == "completed" and (control.cancel_requested or control.state == "cancelling") and
+                control.directive_revision > m.directive_revision and control.ack_revision == m.revision and
+                trusted(s.location) and not s.intent and m.route == "" and same_home(s.location, m.home) then
+                m.directive_revision, m.cancel_requested = control.directive_revision, true
+                phase("cancelled", "arrived", "Cancellation confirmed at verified home")
+            end
+            return
+        end
+        if control.ack_revision > m.revision or control.ack_steps > m.steps then
+            self.pause("Survey coordinator ahead of physical journal", true); return
+        end
+        if control.ack_revision < m.revision and not runner.accepts(control, m) then return end
+        if control.directive_revision < m.directive_revision then return end
+        if control.directive_revision ~= m.directive_revision and control.ack_steps < m.steps then runner.stop(); return end
+        local newer = control.directive_revision > m.directive_revision
+        if m.state == "paused" and control.command ~= "pause" and not newer then return end
+        m.directive_revision = control.directive_revision
+        m.cancel_requested = m.cancel_requested or control.cancel_requested == true or
+            control.state == "cancelling" or control.command == "cancelled"
+        if newer then flush() end
+        if control.command == "pause" then
+            if m.state ~= "paused" then phase("paused", "", "Paused; explicit Resume required") end
+            return
+        end
+        if not safe() then return end
+        if control.command == "prepare" then return end
+        if control.command == "return" or control.command == "cancelled" or
+            control.command == "complete" or control.command == "completed" or
+            m.cancel_requested or m.cursor == #M.centres(m.parameters) then
+            if m.state ~= "returning" then phase("returning", "", "Returning on retained non-destructive route"); return end
+            if #m.route > 0 then move(inverse[m.route:sub(-1)], true); return end
+            if turn(m.home.heading) then return end
+            if not same_home(s.location, m.home) then self.pause("Survey return endpoint mismatch", true); return end
+            local state = m.cancel_requested and "cancelled" or
+                (m.cursor == #M.centres(m.parameters) and "completed" or "paused")
+            phase(state, "arrived", "Verified home and restored facing")
+            runner.stop()
+            return
+        end
+        if m.state == "paused" or m.state == "returning" then
+            phase("running", "", "Resumed explicitly"); return
+        end
+        local target, p = m.payload and m.payload.origin or M.centres(m.parameters)[m.cursor + 1], s.location.position
+        if not equal(target, p) then
+            local direction = p.x ~= target.x and (p.x < target.x and "E" or "W") or
+                p.z ~= target.z and (p.z < target.z and "S" or "N") or (p.y < target.y and "U" or "D")
+            move(direction, false); return
+        end
+        if m.payload then
+            if m.state ~= "uploading" then phase("uploading", "scanned", "Retained scan ready for upload") end
+            return
+        end
+        if m.state ~= "scanning" then phase("scanning", "scan_ready", "At approved scan viewpoint"); runner.stop(); return end
+        if control.ack_revision ~= m.revision then return end
+        if deps.now() - m.last_scan_ms < 2000 then runner.stop(); return end
+        local scanner = deps.peripheral and deps.peripheral.find and deps.peripheral.find("geo_scanner")
+        if not scanner or type(scanner.scanBlocks) ~= "function" then self.pause("Geo Scanner scanBlocks API unavailable"); return end
+        action("scan", copy(s.location), m.route, function() return scanner.scanBlocks(8) end)
+    end
+    function self.upload_request()
+        if not m or m.state ~= "uploading" or not m.payload or not remote or
+            remote.id ~= m.id or remote.ack_revision ~= m.revision or remote.command ~= "work" or
+            m.cancel_requested or s.intent or not equal(m.payload.origin, s.location.position) then return end
+        if runner then runner.stop() end
+        local p = m.payload
+        if p.upload_revision == nil then p.upload_revision = m.revision; save() end
+        return {id = m.id, revision = p.upload_revision, scan_index = m.cursor, origin = copy(p.origin),
+            part = p.part, total = math.ceil(#p.data / 1024), digest = p.digest,
+            data = p.data:sub((p.part - 1) * 1024 + 1, p.part * 1024)}
+    end
+    function self.upload_ack(request, response)
+        if not m or not m.payload or m.state ~= "uploading" or request.id ~= m.id or
+            request.revision ~= m.payload.upload_revision or request.part ~= m.payload.part or
+            request.digest ~= m.payload.digest then return end
+        if type(response) ~= "table" or response.ok ~= true or type(response.complete) ~= "boolean" then return end
+        if request.part < request.total then
+            if response.complete then self.pause("Premature scan completion acknowledgement"); return end
+            m.payload.part = m.payload.part + 1
+            save()
+        elseif response.complete then
+            m.payload, m.cursor = nil, m.cursor + 1
+            phase("running", "uploaded", "Scan durably acknowledged")
+        end
+    end
+    function self.can_continue()
+        return m and self.unfinished() and m.state ~= "paused" and m.state ~= "uploading" and not s.intent
+    end
+    return self
+end
+return M
