@@ -67,13 +67,25 @@ AP Geo Scanner and chunk controller, verified home/world/facing and explicitly
 approved survey/travel bounds. V1 never swaps equipment, digs, places, attacks,
 crafts or unloads items. It visits deterministic overlapping radius-eight
 viewpoints through inspected empty destinations only. New CMS surveys set
-`smart_pathing:true` and require `smart_pathing_protocol:1`: full-range navigation
-scans let CMS plan shortest six-direction paths around observed solids, including
-up/down detours. The turtle validates each route against the current destination
-and approved travel bounds, inspects every next move and rescans at range boundaries
-or new blockers. Omissions never prove air. Both outward and return routes use this
-contract; no arbitrary travel margin is added. Unreachable required viewpoints
+`smart_pathing:true` and require `smart_pathing_protocol:1`: clear travel uses
+inspected direct steps, and returning reuses the exact recorded route.
+An inspected obstruction triggers a full-range navigation scan so CMS can plan
+a shortest six-direction detour around observed solids, including up/down.
+The turtle validates the entire route against the current destination and travel
+bounds, then follows it with inspection before every move. Leaving the previous
+scanner cube alone does not trigger another scan; a new obstruction does.
+Navigation observations never count as coverage. Omissions never prove air. Both outward
+and return travel retain these checks; no arbitrary travel margin is added. Unreachable required viewpoints
 pause without skipped coverage; search/observation budgets pause with distinct errors.
+Updated journals report `plan_revision:0` to negotiate adaptive scan viewpoints.
+CMS may replace an unreachable viewpoint with reachable positions inside the
+same travel bounds, adding/pruning unscanned viewpoints only after verifying
+their combined radius-eight footprints cover the whole approved volume. Stored
+scan indices/origins are immutable. The full versioned plan is acknowledged and
+journalled before further actions, survives restart/pause and compatible home
+updates, and is reflected on the CMS map. Missing/conflicting plans or uncovered
+gaps stop explicitly. Legacy journals increment their logical checkpoint once
+when negotiating this feature; no physical action or automatic resume occurs.
 Old journals without the flag keep their original movement behavior.
 Bounds are fixed for the mission (survey dimensions at most 128, volume 524288,
 256 coverage viewpoints plus at most 256 navigation observations; travel dimensions
@@ -94,6 +106,8 @@ unfinished intent and scan bytes. Authenticated, SHA256-correlated uploads use
 1024-byte fragments and require complete acknowledgement before advancing the
 scan cursor. HTTP fragments include header-size headroom under the 4096-byte
 limit. Interrupted uploads retry the same bytes rather than rescanning.
+Accepted CMS route identity is retained and reported across restart so the CMS
+console can log routing takeovers at Info and routine progress at Verbose.
 
 Return restores home and facing, then pauses without depositing. Cancel confirms
 only after that return. Resume is explicit, including after boot. An interrupted

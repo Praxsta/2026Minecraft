@@ -58,6 +58,17 @@ function M.centres(parameters)
     end
     return r
 end
+local function viewpoints(m) return m.coverage_plan and m.coverage_plan.points or M.centres(m.parameters) end
+local function valid_plan(plan, bounds)
+    if type(plan) ~= "table" or not int(plan.revision, 1, 256) or type(plan.points) ~= "table" or
+        #plan.points < 1 or #plan.points > 256 then return false end
+    local count = 0
+    for k, p in pairs(plan.points) do
+        if not int(k, 1, #plan.points) or not inside(p, bounds) then return false end
+        count = count + 1
+    end
+    return count == #plan.points
+end
 local function parameters(p)
     local volume = type(p) == "table" and box(p.bounds, 128)
     return volume and volume <= 524288 and p.radius == 8 and box(p.travel_bounds, 160) and
@@ -156,11 +167,13 @@ function M.new(s, deps, save)
     end
     if m ~= nil then
         if type(m) ~= "table" or m.version ~= 1 or not uuid(m.id) or not parameters(m.parameters) or
+            (m.plan_protocol ~= nil and m.plan_protocol ~= 1) or
             not location(m.home) or not inside(m.home.position, m.parameters.travel_bounds) or not states[m.state] or
             not events[m.event] or type(m.detail) ~= "string" or #m.detail > 256 or
             not int(m.revision, 1, 2000000000) or not int(m.steps, 0, 1000000) or
             not int(m.directive_revision, 1, 2000000000) or
-            not int(m.cursor, 0, #M.centres(m.parameters)) or type(m.route) ~= "string" or
+            (m.coverage_plan ~= nil and not valid_plan(m.coverage_plan, m.parameters.travel_bounds)) or
+            not int(m.cursor, 0, #viewpoints(m)) or type(m.route) ~= "string" or
             #m.route > 16384 or m.route:find("[^NESWUD]") or
             type(m.cancel_requested) ~= "boolean" or type(m.last_scan_ms) ~= "number" then invalid() end
         if not location(s.location) or ((m.state ~= "completed" and m.state ~= "cancelled") and s.location.confidence ~= "uncertain" and
@@ -170,7 +183,7 @@ function M.new(s, deps, save)
                 type(m.payload.digest) ~= "string" or not m.payload.digest:match("^[0-9a-f]+$") or
                 #m.payload.digest ~= 64 or deps.hash.digest(m.payload.data) ~= m.payload.digest or
                 not inside(m.payload.origin, m.parameters.travel_bounds) or
-                not equal(m.payload.origin, M.centres(m.parameters)[m.cursor + 1]) or
+                not equal(m.payload.origin, viewpoints(m)[m.cursor + 1]) or
                 (m.payload.upload_revision ~= nil and not int(m.payload.upload_revision, 1, m.revision)) or
                 not int(m.payload.part, 1, math.ceil(#m.payload.data / 1024)) then invalid() end
         end
@@ -178,12 +191,17 @@ function M.new(s, deps, save)
             local n = m.navigation
             if type(n) ~= "table" or not int(n.index, 0, 256) or
                 (n.index > 0 and not int(n.plan_revision, 1, m.revision)) or
+                (n.awaiting_plan ~= nil and type(n.awaiting_plan) ~= "boolean") or
+                (n.last_route ~= nil and (type(n.last_route) ~= "table" or
+                    not int(n.last_route.scan_index, 0, n.index - 1) or
+                    not int(n.last_route.revision, 1, m.revision))) or
                 (n.scanning ~= nil and type(n.scanning) ~= "boolean") or
                 (n.scanning and not inside(n.origin, m.parameters.travel_bounds)) or
-                (n.route ~= nil and (type(n.route) ~= "string" or #n.route > 16384 or n.route:find("[^NESWUD]") or
+                (n.route ~= nil and (n.index == 0 or type(n.route) ~= "string" or #n.route > 16384 or n.route:find("[^NESWUD]") or
                     not int(n.offset, 0, #n.route) or not point(n.origin) or not point(n.goal))) or
                 (n.blocked ~= nil and not inside(n.blocked, m.parameters.travel_bounds)) then invalid() end
             if n.route then
+                if not n.last_route then n.last_route = {scan_index = n.index - 1, revision = n.plan_revision} end
                 local p = copy(n.origin)
                 for i = 1, #n.route do
                     local v = vectors[n.route:sub(i, i)]
@@ -216,6 +234,10 @@ function M.new(s, deps, save)
         flush(defer_save)
     end
     function self.unfinished() return m and m.state ~= "completed" and m.state ~= "cancelled" end
+    if self.unfinished() and m.plan_protocol == nil then
+        m.plan_protocol = 1
+        flush()
+    end
     function self.pause(detail, uncertain)
         if not self.unfinished() then return end
         if runner then runner.stop() end
@@ -298,8 +320,10 @@ function M.new(s, deps, save)
         if not m then return end
         local observed = self.unfinished() and s.location or m.home
         return {id = m.id, revision = m.revision, steps = m.steps,
+            plan_revision = m.plan_protocol == 1 and (m.coverage_plan and m.coverage_plan.revision or 0) or nil,
             navigation_index = m.navigation and m.navigation.scanning and m.navigation.index or nil,
             navigation_blocked = m.navigation and copy(m.navigation.blocked) or nil,
+            navigation_route = m.navigation and copy(m.navigation.last_route) or nil,
             directive_revision = m.directive_revision, execution_lease_id = m.execution_lease_id,
             state = m.state, event = m.event, detail = m.detail, position = copy(observed.position),
             heading = observed.heading, cursor = m.cursor, scan_index = m.cursor}
@@ -444,7 +468,7 @@ function M.new(s, deps, save)
         if equal(s.location.position, goal) then return true end
         local n = m.navigation
         if not equal(n.goal, goal) then
-            n.goal, n.route, n.offset, n.scanning = copy(goal), nil, nil, nil
+            n.goal, n.route, n.offset, n.scanning, n.awaiting_plan, n.blocked = copy(goal), nil, nil, nil, nil, nil
             save()
         end
         local plan = remote.navigation_plan
@@ -452,6 +476,13 @@ function M.new(s, deps, save)
             plan.scan_index == n.index - 1 and plan.revision == n.plan_revision and
             equal(plan.origin, s.location.position) and equal(plan.goal, goal) then
             if plan.status ~= "route" then
+                if plan.coverage_gap then
+                    if not inside(plan.coverage_gap, m.parameters.bounds) then error("Invalid coverage gap", 0) end
+                    self.pause(string.format("Survey coverage gap near %d, %d, %d: %s", plan.coverage_gap.x,
+                        plan.coverage_gap.y, plan.coverage_gap.z, plan.status == "unreachable" and
+                        "no reachable scan viewpoint within approved travel bounds" or "replacement planning budget reached"))
+                    return
+                end
                 self.pause(plan.status == "unreachable" and
                     "No route within approved travel bounds using observed blockers; intervention required" or
                     "CMS path search budget reached; no conclusion that the destination is unreachable")
@@ -472,18 +503,24 @@ function M.new(s, deps, save)
                 (type(fuel) ~= "number" or fuel < #plan.route) then
                 self.pause("Insufficient fuel for CMS return route"); return
             end
-            n.route, n.offset = plan.route, 0
-            save()
+            n.route, n.offset, n.awaiting_plan = plan.route, 0, nil
+            n.last_route = {scan_index = plan.scan_index, revision = plan.revision}
+            phase(equal(goal, m.home.position) and "returning" or "running", "",
+                "Using CMS obstacle route; " .. #plan.route .. " planned moves")
+            runner.stop(); return
         end
         if n.route then
             local direction = n.route:sub(n.offset + 1, n.offset + 1)
             if not vectors[direction] then error("CMS route exhausted away from destination", 0) end
-            local v, p = vectors[direction], s.location.position
-            if math.max(math.abs(p.x + v[1] - n.origin.x), math.abs(p.y + v[2] - n.origin.y),
-                math.abs(p.z + v[3] - n.origin.z)) <= 8 then
-                move(direction, false); return
-            end
-            n.route, n.offset = nil, nil
+            move(direction, false); return
+        end
+        if not n.scanning and not n.blocked then
+            if n.awaiting_plan then return end
+            local p = s.location.position
+            local direction = equal(goal, m.home.position) and inverse[m.route:sub(-1)] or
+                (p.x ~= goal.x and (p.x < goal.x and "E" or "W") or
+                p.z ~= goal.z and (p.z < goal.z and "S" or "N") or (p.y < goal.y and "U" or "D"))
+            move(direction, false); return
         end
         if n.index >= 256 then self.pause("Navigation observation budget reached; review travel bounds and destination"); return end
         local new_scan = not n.scanning
@@ -532,6 +569,7 @@ function M.new(s, deps, save)
                 if #s.survey_history > 32 then table.remove(s.survey_history, 1) end
             end
             m = {version = 1, id = control.id, parameters = copy(control.parameters), home = copy(control.home),
+                plan_protocol = 1,
                 state = "running", event = "prepared", detail = "", revision = 1, steps = 0, cursor = 0, route = "",
                 directive_revision = control.directive_revision, cancel_requested = false, last_scan_ms = -2000}
             if m.parameters.smart_pathing then m.navigation = {index = 0} end
@@ -564,6 +602,37 @@ function M.new(s, deps, save)
         m.directive_revision = control.directive_revision
         m.cancel_requested = m.cancel_requested or control.cancel_requested == true or
             control.state == "cancelling" or control.command == "cancelled"
+        local plan = control.coverage_plan
+        if m.coverage_plan and not plan then
+            self.pause("CMS revised coverage plan missing; retain journal and verify coordinator"); return
+        end
+        if plan and m.coverage_plan and plan.revision == m.coverage_plan.revision then
+            if not valid_plan(plan, m.parameters.travel_bounds) or #plan.points ~= #m.coverage_plan.points then
+                error("Conflicting revised survey plan", 0)
+            end
+            for i, p in ipairs(plan.points) do
+                if not equal(p, m.coverage_plan.points[i]) then error("Conflicting revised survey viewpoints", 0) end
+            end
+        end
+        if plan and (not m.coverage_plan or plan.revision ~= m.coverage_plan.revision) then
+            if not valid_plan(plan, m.parameters.travel_bounds) or
+                plan.revision <= (m.coverage_plan and m.coverage_plan.revision or 0) or #plan.points < m.cursor then
+                error("Invalid revised survey coverage plan", 0)
+            end
+            if control.ack_revision ~= m.revision or s.intent or m.payload or
+                (m.navigation and m.navigation.payload) then runner.stop(); return end
+            for i = 1, m.cursor do
+                if not equal(plan.points[i], viewpoints(m)[i]) then error("Revised survey changed stored scan origins", 0) end
+            end
+            m.coverage_plan = copy(plan)
+            if m.navigation then
+                m.navigation.goal, m.navigation.route, m.navigation.offset = nil, nil, nil
+                m.navigation.scanning, m.navigation.blocked, m.navigation.awaiting_plan = nil, nil, nil
+            end
+            runner.stop()
+            phase(control.command == "pause" and "paused" or "running", "", "CMS revised survey viewpoints; stored scans retained")
+            return
+        end
         if newer then flush() end
         if control.command == "pause" then
             if m.state ~= "paused" then phase("paused", "", "Paused; explicit Resume required") end
@@ -577,7 +646,7 @@ function M.new(s, deps, save)
         end
         if control.command == "return" or control.command == "cancelled" or
             control.command == "complete" or control.command == "completed" or
-            m.cancel_requested or m.cursor == #M.centres(m.parameters) then
+            m.cancel_requested or m.cursor == #viewpoints(m) then
             if m.state ~= "returning" and not (m.navigation and
                 (m.navigation.scanning or m.navigation.route)) then
                 phase("returning", "", "Returning on retained non-destructive route"); return
@@ -590,7 +659,7 @@ function M.new(s, deps, save)
             if turn(m.home.heading) then return end
             if not same_home(s.location, m.home) then self.pause("Survey return endpoint mismatch", true); return end
             local state = m.cancel_requested and "cancelled" or
-                (m.cursor == #M.centres(m.parameters) and "completed" or "paused")
+                (m.cursor == #viewpoints(m) and "completed" or "paused")
             phase(state, "arrived", "Verified home and restored facing")
             runner.stop()
             return
@@ -598,7 +667,7 @@ function M.new(s, deps, save)
         if m.state == "paused" or m.state == "returning" then
             phase("running", "", "Resumed explicitly"); return
         end
-        local target, p = m.payload and m.payload.origin or M.centres(m.parameters)[m.cursor + 1], s.location.position
+        local target, p = m.payload and m.payload.origin or viewpoints(m)[m.cursor + 1], s.location.position
         if not equal(target, p) then
             if m.navigation then navigate(target); return end
             local direction = p.x ~= target.x and (p.x < target.x and "E" or "W") or
@@ -646,6 +715,7 @@ function M.new(s, deps, save)
                 m.navigation.index = m.navigation.index + 1
                 m.navigation.plan_revision = request.revision
                 m.navigation.blocked = nil
+                m.navigation.awaiting_plan = true
             else m.payload, m.cursor = nil, m.cursor + 1 end
             phase("running", "uploaded", "Scan durably acknowledged")
         end
