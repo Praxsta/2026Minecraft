@@ -121,6 +121,22 @@ A compatible update can
 retain a paused home survey only with no unresolved action, pending scan/upload
 or cancellation. Ordinary reboot and conflicting physical missions remain blocked.
 
+## Managed demolition
+
+Demolition requires a separately approved survey-based plan, an equipped diamond
+pickaxe and chunk controller, and an inventory peripheral below verified home.
+There is no automatic equipment swap. Before leaving, the turtle deposits all
+non-reserved contents. It retraces its recorded route to unload and restores
+home facing. Keep space in the destination inventory.
+
+Travel uses inspected direct moves and overhead access, never transit digging.
+Only the next listed log, branch or leaf can be removed from above. The runtime
+checks its state (except leaf distance) and verifies removal. Changed or missing
+targets, blocked access or storage failure pause work. Cancellation returns and
+unloads; it cannot undo removals or natural leaf decay. Compatible updates require
+a verified paused home, unloaded checkpoint, no unresolved action and a release
+supporting `demolition_protocol:1`. Resume explicitly after verification.
+
 ## Pause, cancel and recovery
 
 - **Return:** return along the retained route, deposit, then pause.

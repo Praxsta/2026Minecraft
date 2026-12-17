@@ -35,7 +35,7 @@ function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"
     `local launcher_source = [========[${launcher}]========]\n` +
     fs.readFileSync(path.join(root, "turtle", "install.lua"), "utf8");
   const manifest = { schema_version: 1, version, published_at: publishedAt, minimum_launcher: 1,
-    survey_protocol: 1, update_manifest_protocol: 2,
+    survey_protocol: 1, demolition_protocol: 1, update_manifest_protocol: 2,
     ...(bridgeVersion ? { legacy_bridge: bridgeVersion } : {}), files };
   let bridge;
   const bridgeContents = {};

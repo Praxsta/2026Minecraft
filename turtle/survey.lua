@@ -1,4 +1,4 @@
--- Managed non-destructive surveys. Physical truth remains in the navigation journal.
+-- Survey and separately approved demolition share a single physical journal and leased executor.
 local M = {}
 local vectors = {N = {0, 0, -1}, E = {1, 0, 0}, S = {0, 0, 1},
     W = {-1, 0, 0}, U = {0, 1, 0}, D = {0, -1, 0}}
@@ -69,14 +69,36 @@ local function valid_plan(plan, bounds)
     end
     return count == #plan.points
 end
+local function demolition_valid(d)
+    if type(d) ~= "table" or not int(d.count, 1, 16384) or not uuid(d.survey_id) or
+        type(d.digest) ~= "string" or #d.digest ~= 64 or not d.digest:match("^[a-f0-9]+$") or
+        type(d.reserved_slots) ~= "table" or #d.reserved_slots > 8 then return false end
+    local last = 0
+    for _, slot in ipairs(d.reserved_slots) do
+        if not int(slot, last + 1, 16) then return false end
+        last = slot
+    end
+    return true
+end
 local function parameters(p)
     local volume = type(p) == "table" and box(p.bounds, 128)
     return volume and volume <= 524288 and p.radius == 8 and box(p.travel_bounds, 160) and
         (p.smart_pathing == nil or p.smart_pathing == true) and
+        (p.demolition == nil or (not p.smart_pathing and demolition_valid(p.demolition) and
+            p.bounds.max.y < p.travel_bounds.max.y)) and
         inside(p.bounds.min, p.travel_bounds) and inside(p.bounds.max, p.travel_bounds) and #M.centres(p) <= 256
+end
+local function same_slots(a, b)
+    if #a ~= #b then return false end
+    for i, slot in ipairs(a) do if b[i] ~= slot then return false end end
+    return true
 end
 local function same_parameters(a, b)
     return parameters(a) and parameters(b) and a.radius == b.radius and
+        ((not a.demolition and not b.demolition) or (a.demolition and b.demolition and
+            a.demolition.digest == b.demolition.digest and a.demolition.count == b.demolition.count and
+            a.demolition.survey_id == b.demolition.survey_id and
+            same_slots(a.demolition.reserved_slots, b.demolition.reserved_slots))) and
         a.smart_pathing == b.smart_pathing and
         equal(a.bounds.min, b.bounds.min) and equal(a.bounds.max, b.bounds.max) and
         equal(a.travel_bounds.min, b.travel_bounds.min) and equal(a.travel_bounds.max, b.travel_bounds.max)
@@ -173,7 +195,11 @@ function M.new(s, deps, save)
             not int(m.revision, 1, 2000000000) or not int(m.steps, 0, 1000000) or
             not int(m.directive_revision, 1, 2000000000) or
             (m.coverage_plan ~= nil and not valid_plan(m.coverage_plan, m.parameters.travel_bounds)) or
-            not int(m.cursor, 0, #viewpoints(m)) or type(m.route) ~= "string" or
+            not int(m.cursor, 0, m.parameters.demolition and m.parameters.demolition.count or #viewpoints(m)) or
+            (m.parameters.demolition and (m.payload or m.navigation or m.coverage_plan or
+                not int(m.delivered, 0, 1000000000) or type(m.unloaded) ~= "boolean" or
+                type(m.prepared) ~= "boolean" or type(m.unloading) ~= "boolean")) or
+            type(m.route) ~= "string" or
             #m.route > 16384 or m.route:find("[^NESWUD]") or
             type(m.cancel_requested) ~= "boolean" or type(m.last_scan_ms) ~= "number" then invalid() end
         if not location(s.location) or ((m.state ~= "completed" and m.state ~= "cancelled") and s.location.confidence ~= "uncertain" and
@@ -247,7 +273,9 @@ function M.new(s, deps, save)
     end
     function self.intent_valid(intent)
         if not (m and type(intent) == "table" and intent.module == "survey" and intent.id == m.id and
-            ({forward = true, up = true, down = true, turnLeft = true, turnRight = true, scan = true})[intent.action] and
+            ({forward = true, up = true, down = true, turnLeft = true, turnRight = true, scan = not m.parameters.demolition,
+                digDown = m.parameters.demolition and intent.target and inside(intent.target, m.parameters.bounds),
+                dropDown = m.parameters.demolition and int(intent.slot, 1, 16) and int(intent.count, 1, 64)})[intent.action] and
             location(intent.before) and location(intent.after) and
             type(intent.route_before) == "string" and type(intent.route_after) == "string" and
             #intent.route_before <= 16384 and #intent.route_after <= 16384 and
@@ -269,6 +297,7 @@ function M.new(s, deps, save)
             if not self.intent_valid(intent) then
                 return false, "Interrupted survey action does not match the retained journal"
             end
+            if m.parameters.demolition then m.unloaded = false end
             if intent.action == "scan" then
                 if not same_home(value, intent.before) or not same_home(intent.before, intent.after) or
                     intent.route_before ~= intent.route_after or
@@ -302,7 +331,19 @@ function M.new(s, deps, save)
                 phase("paused", "", "Read-only scan attempt abandoned at verified origin; explicit Resume or Cancel required", true)
                 return true
             end
-            if same_home(value, intent.before) then
+            if intent.action == "digDown" or intent.action == "dropDown" then
+                if not same_home(value, intent.before) then return false, "Verify the exact demolition action position" end
+                if intent.action == "dropDown" then
+                    local item = turtle.getItemDetail(intent.slot)
+                    if item and (item.name ~= intent.item or item.count > intent.count) then
+                        return false, "Reconcile interrupted deposit slot before recovery"
+                    end
+                    m.delivered = m.delivered + intent.count - (item and item.count or 0)
+                end
+                -- A dig with uncertain outcome never silently clears its target.
+                m.steps, m.execution_lease_id = intent.steps + 1, intent.execution_lease_id
+                m.directive_revision = intent.directive_revision
+            elseif same_home(value, intent.before) then
                 m.route = intent.route_before
             elseif same_home(value, intent.after) then
                 m.route, m.steps = intent.route_after, intent.steps + 1
@@ -316,10 +357,23 @@ function M.new(s, deps, save)
         end
         return true
     end
+    local function inventory()
+        local reserved, free, first, empty = {}, 0
+        for _, slot in ipairs(m.parameters.demolition.reserved_slots) do reserved[slot] = true end
+        for slot = 1, 16 do
+            if not reserved[slot] then
+                if turtle.getItemCount(slot) > 0 then first = first or slot
+                else empty, free = empty or slot, free + 1 end
+            end
+        end
+        return first, empty, free
+    end
     function self.progress()
         if not m then return end
         local observed = self.unfinished() and s.location or m.home
         return {id = m.id, revision = m.revision, steps = m.steps,
+            demolition = m.parameters.demolition and m.parameters.demolition.digest,
+            delivered = m.delivered, unloaded = m.unloaded,
             plan_revision = m.plan_protocol == 1 and (m.coverage_plan and m.coverage_plan.revision or 0) or nil,
             navigation_index = m.navigation and m.navigation.scanning and m.navigation.index or nil,
             navigation_blocked = m.navigation and copy(m.navigation.blocked) or nil,
@@ -343,32 +397,40 @@ function M.new(s, deps, save)
         if type(turtle.getEquippedLeft) ~= "function" or type(turtle.getEquippedRight) ~= "function" then return false end
         local a, b = turtle.getEquippedLeft(), turtle.getEquippedRight()
         a, b = a and a.name, b and b.name
-        return (a == "advancedperipherals:geo_scanner" and b == "advancedperipherals:chunk_controller") or
-            (b == "advancedperipherals:geo_scanner" and a == "advancedperipherals:chunk_controller")
+        local tool = m.parameters.demolition and "minecraft:diamond_pickaxe" or "advancedperipherals:geo_scanner"
+        return (a == tool and b == "advancedperipherals:chunk_controller") or
+            (b == tool and a == "advancedperipherals:chunk_controller")
     end
     function self.update_ready(control)
         return self.unfinished() and m.state == "paused" and not m.cancel_requested and not s.intent and
             not m.payload and not (m.navigation and m.navigation.payload) and
             m.route == "" and trusted(s.location) and same_home(s.location, m.home) and
             m.event ~= "verification_required" and equipped() and
+            (not m.parameters.demolition or (m.unloaded and not inventory())) and
             (control == nil or (type(control) == "table" and control.id == m.id and control.command == "pause" and
                 control.state == "paused" and not control.cancel_requested and control.ack_revision == m.revision and
                 same_parameters(control.parameters, m.parameters) and same_home(control.home, m.home)))
     end
     function self.update_checkpoint(control)
         if self.update_ready(control) then
-            return {module = "survey", id = m.id, revision = m.revision, location = copy(s.location)}
+            return {module = "survey", id = m.id, revision = m.revision, location = copy(s.location),
+                demolition = m.parameters.demolition and true or nil}
         end
     end
     local function safe()
         if not trusted(s.location) or s.intent then self.pause("Verify survey position and heading before Resume", true); return end
+        if m.parameters.demolition then
+            if not equipped() then self.pause("Equipped diamond pickaxe and chunk controller required"); return end
+            if not inside(s.location.position, m.parameters.travel_bounds) then self.pause("Outside claimed zone", true); return end
+            return true
+        end
         if not equipped() then self.pause("Equipped Geo Scanner and chunk controller required; no equipment swapping"); return end
         local scanner = deps.peripheral and deps.peripheral.find and deps.peripheral.find("geo_scanner")
         if not scanner or type(scanner.scanBlocks) ~= "function" then self.pause("Geo Scanner scanBlocks API unavailable"); return end
         if not inside(s.location.position, m.parameters.travel_bounds) then self.pause("Outside approved travel bounds", true); return end
         return true
     end
-    local function action(name, after, route, execute)
+    local function action(name, after, route, execute, evidence)
         if m.steps >= 1000000 then self.pause("Survey total action budget exhausted"); return end
         local fuel = turtle.getFuelLevel()
         if fuel ~= "unlimited" and (type(fuel) ~= "number" or fuel < #m.route) then
@@ -380,6 +442,7 @@ function M.new(s, deps, save)
             directive_revision = remote.directive_revision, scan_index = m.cursor,
             navigation_index = m.navigation and m.navigation.scanning and m.navigation.index or nil,
             execution_lease_id = remote.execution_lease and remote.execution_lease.id}
+        if evidence then for k, v in pairs(evidence) do s.intent[k] = v end end
         save()
         local lease = runner.take(remote, m.steps)
         if not lease then s.intent = nil; save(); return end
@@ -390,10 +453,27 @@ function M.new(s, deps, save)
             error("Survey action outcome uncertain; retained intent", 0)
         end
         m.steps, m.execution_lease_id = m.steps + 1, lease
+        if m.parameters.demolition then m.unloaded = false end
         if result then
             s.location, m.route = after, route
             s.location.confidence = "tracked"
-            if name == "scan" then
+            if name == "digDown" then
+                local found, reason = turtle.inspectDown()
+                if found ~= false or reason ~= "No block to inspect" then
+                    m.state, m.event, m.detail = "paused", "blocked", "Removal not confirmed; review target"
+                    runner.stop()
+                else
+                    m.cursor, m.event, m.detail = m.cursor + 1, "", "Verified removal"
+                end
+            elseif name == "dropDown" then
+                local moved = s.intent.count - turtle.getItemCount(s.intent.slot)
+                if moved <= 0 then
+                    m.state, m.event, m.detail = "paused", "blocked", "No transfer measured; check home inventory"
+                else
+                    m.delivered, m.event, m.detail = m.delivered + moved, "", "Deposited " .. moved .. " items"
+                end
+                runner.stop()
+            elseif name == "scan" then
                 local encoded, data = pcall(M.encode, result, deps.encode)
                 if not encoded then
                     s.intent = nil
@@ -429,7 +509,7 @@ function M.new(s, deps, save)
         action(name, after, m.route, turtle[name])
         return true
     end
-    local function move(direction, returning)
+    local function move(direction, returning, climb_if_blocked)
         if facing[direction] and turn(facing[direction]) then return end
         local suffix = direction == "U" and "Up" or direction == "D" and "Down" or ""
         local name = suffix == "" and "forward" or suffix:lower()
@@ -445,6 +525,9 @@ function M.new(s, deps, save)
                 m.navigation.blocked = copy(p)
                 m.navigation.route, m.navigation.offset = nil, nil
                 phase("running", "", "Observed obstruction; requesting a new CMS route")
+            elseif climb_if_blocked then move("U", false)
+            elseif m.parameters.demolition then self.pause("Travel blocked by " .. block.name .. " at " ..
+                p.x .. "," .. p.y .. "," .. p.z .. "; review before resuming")
             else self.pause("Blocked/inaccessible survey viewpoint; no digging permitted") end
             return
         end
@@ -454,7 +537,7 @@ function M.new(s, deps, save)
             self.pause("Insufficient fuel for exact safe return"); return
         end
         local route = returning and m.route:sub(1, -2) or m.route .. direction
-        if m.navigation then
+        if m.navigation or m.parameters.demolition and not returning then
             if equal(p, m.home.position) then route = ""
             elseif m.route:sub(-1) == inverse[direction] then route = m.route:sub(1, -2) end
         end
@@ -535,6 +618,94 @@ function M.new(s, deps, save)
         local scanner = deps.peripheral.find("geo_scanner")
         action("scan", copy(s.location), m.route, function() return scanner.scanBlocks(8) end)
     end
+    local function storage()
+        local api = deps.peripheral
+        local chest = api and api.wrap and api.wrap("bottom")
+        if not chest or not chest.list or not chest.size or not (chest.pushItems or chest.pullItems or
+            (api.hasType and api.hasType("bottom", "inventory"))) then
+            self.pause("Verified inventory directly below home required"); return
+        end
+        return chest
+    end
+    local function leaf_state(state)
+        if not state:match("_leaves%[") then return state end
+        return (state:gsub("([%[,])distance=%d+,?", "%1"):gsub(",%]", "]"):gsub("%[%]", ""))
+    end
+    local function demolish(control)
+        local d, p = m.parameters.demolition, s.location.position
+        if control.scan_count ~= d.count or control.coverage_plan then self.pause("Demolition plan mismatch"); return end
+        local first, empty, free = inventory()
+        local returning = control.command == "return" or m.cancel_requested or m.cursor == d.count
+        if m.state == "paused" then
+            if same_home(s.location, m.home) then m.prepared = false end
+            phase("running", "", "Demolition resumed explicitly"); return
+        end
+        if not returning and not m.unloading and m.prepared and
+            (free < 3 or #m.route >= 15000) then
+            m.unloading = true
+            phase("returning", "", "Returning to unload and reset route"); return
+        end
+        if returning or m.unloading or not m.prepared then
+            if #m.route > 0 then
+                if m.state ~= "returning" then phase("returning", "", "Returning on recorded route"); return end
+                move(inverse[m.route:sub(-1)], true); return
+            end
+            if not equal(p, m.home.position) then self.pause("Return journal differs from home", true); return end
+            if turn(m.home.heading) then return end
+            local chest = storage()
+            if not chest then return end
+            if first then
+                local item = turtle.getItemDetail(first)
+                if not item or not turtle.select(first) then self.pause("Cannot select deposit slot"); return end
+                action("dropDown", copy(s.location), "", turtle.dropDown,
+                    {slot = first, count = item.count, item = item.name})
+                return
+            end
+            m.unloaded = true
+            if returning then
+                phase(m.cancel_requested and "cancelled" or (m.cursor == d.count and "completed" or "paused"),
+                    "arrived", "At home, unloaded and facing restored")
+                runner.stop(); return
+            end
+            local items, available = chest.list(), false
+            for slot = 1, chest.size() do if not items[slot] then available = true; break end end
+            if not available then self.pause("Home inventory full; make space before departure"); return end
+            m.prepared, m.unloading = true, false
+            phase("running", "", "Home inventory verified; starting next demolition pass")
+            runner.stop(); return
+        end
+        if control.command ~= "work" then self.pause("Missing demolition work authorization"); return end
+        local page = control.work_page
+        if not page or not int(page.offset, 0, d.count - 1) or type(page.targets) ~= "table" or
+            #page.targets > 64 or page.offset > m.cursor then self.pause("Invalid demolition work page"); return end
+        local target = page.targets[m.cursor - page.offset + 1]
+        if not target and m.cursor > control.completed_scans then runner.stop(); return end
+        if not inside(target, m.parameters.bounds) or type(target.state) ~= "string" or
+            (target.x == m.home.position.x and target.z == m.home.position.z and
+            (target.y == m.home.position.y or target.y == m.home.position.y - 1)) then
+            self.pause("Invalid or protected demolition position"); return
+        end
+        if m.steps + 3 * #m.route + 64 >= 1000000 then self.pause("Return home; demolition action budget low"); return end
+        if p.x ~= target.x or p.z ~= target.z then
+            local ceiling = m.parameters.travel_bounds.max.y
+            if p.y <= target.y or (not inside(p, m.parameters.bounds) and p.y < ceiling) then move("U", false)
+            elseif p.x ~= target.x then move(p.x < target.x and "E" or "W", false, p.y < ceiling)
+            else move(p.z < target.z and "S" or "N", false, p.y < ceiling) end
+            return
+        end
+        if p.y ~= target.y + 1 then move(p.y < target.y + 1 and "U" or "D", false); return end
+        local found, block = turtle.inspectDown()
+        local at = target.x .. "," .. target.y .. "," .. target.z
+        if not found or not block or not block.name or not (block.name:match("_log$") or
+            block.name:match("_leaves$") or block.name:match("_branch$")) or
+            (block.state and (block.state.waterlogged == true or block.state.waterlogged == "true")) or
+            (deps.peripheral and deps.peripheral.isPresent and deps.peripheral.isPresent("bottom")) or
+            leaf_state(canonical(block)) ~= leaf_state(target.state) then
+            self.pause("Target changed or protected at " .. at .. "; expected " .. target.state); return
+        end
+        if not empty or not turtle.select(empty) then self.pause("No unreserved collection slot"); return end
+        action("digDown", copy(s.location), m.route, turtle.digDown, {target = copy(target)})
+    end
     function self.apply(control)
         if control == nil or control == deps.null then
             if self.unfinished() then self.pause("CMS survey missing; retained checkpoint requires recovery") end
@@ -559,7 +730,8 @@ function M.new(s, deps, save)
                 (s.mission and ({running = true, returning = true})[s.mission.state]) then
                 error("Conflicting physical mission; refusing survey", 0)
             end
-            if control.command ~= "prepare" or control.state ~= "queued" or
+            local recalled = control.parameters.demolition and control.command == "return"
+            if (not recalled and (control.command ~= "prepare" or control.state ~= "queued")) or
                 control.ack_revision ~= 0 or control.ack_steps ~= 0 or control.expires_at_ms <= deps.now() then return end
             if not trusted(s.location) or s.intent or not same_home(s.location, control.home) then
                 error("Survey requires trusted matching home", 0)
@@ -573,6 +745,9 @@ function M.new(s, deps, save)
                 state = "running", event = "prepared", detail = "", revision = 1, steps = 0, cursor = 0, route = "",
                 directive_revision = control.directive_revision, cancel_requested = false, last_scan_ms = -2000}
             if m.parameters.smart_pathing then m.navigation = {index = 0} end
+            if m.parameters.demolition then
+                m.delivered, m.unloaded, m.prepared, m.unloading = 0, false, false, false
+            end
             s.survey = m
             save()
             safe()
@@ -602,6 +777,7 @@ function M.new(s, deps, save)
         m.directive_revision = control.directive_revision
         m.cancel_requested = m.cancel_requested or control.cancel_requested == true or
             control.state == "cancelling" or control.command == "cancelled"
+        if m.parameters.demolition and control.coverage_plan then self.pause("Unexpected survey plan during demolition"); return end
         local plan = control.coverage_plan
         if m.coverage_plan and not plan then
             self.pause("CMS revised coverage plan missing; retain journal and verify coordinator"); return
@@ -640,6 +816,7 @@ function M.new(s, deps, save)
         end
         if not safe() then return end
         if control.command == "prepare" then return end
+        if m.parameters.demolition then demolish(control); return end
         if m.navigation and m.navigation.payload then
             if m.state ~= "uploading" then phase("uploading", "scanned", "Navigation observation awaiting acknowledgement") end
             return

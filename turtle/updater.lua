@@ -292,6 +292,9 @@ function M.new(deps)
         local step = "manifest download/validation"
         local ok = pcall(function()
             local manifest = M.manifest(journal.version)
+            if maintenance and maintenance.demolition and manifest.demolition_protocol ~= 1 then
+                fail("Target release cannot retain demolition journal")
+            end
             if maintenance and maintenance.module == "survey" and
                 (manifest.survey_protocol ~= 1 or not manifest.files["survey.lua"]) then
                 fail("Target release cannot retain survey journal schema 1")
