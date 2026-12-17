@@ -61,10 +61,12 @@ end
 local function parameters(p)
     local volume = type(p) == "table" and box(p.bounds, 128)
     return volume and volume <= 524288 and p.radius == 8 and box(p.travel_bounds, 160) and
+        (p.smart_pathing == nil or p.smart_pathing == true) and
         inside(p.bounds.min, p.travel_bounds) and inside(p.bounds.max, p.travel_bounds) and #M.centres(p) <= 256
 end
 local function same_parameters(a, b)
     return parameters(a) and parameters(b) and a.radius == b.radius and
+        a.smart_pathing == b.smart_pathing and
         equal(a.bounds.min, b.bounds.min) and equal(a.bounds.max, b.bounds.max) and
         equal(a.travel_bounds.min, b.travel_bounds.min) and equal(a.travel_bounds.max, b.travel_bounds.max)
 end
@@ -172,6 +174,34 @@ function M.new(s, deps, save)
                 (m.payload.upload_revision ~= nil and not int(m.payload.upload_revision, 1, m.revision)) or
                 not int(m.payload.part, 1, math.ceil(#m.payload.data / 1024)) then invalid() end
         end
+        if m.parameters.smart_pathing then
+            local n = m.navigation
+            if type(n) ~= "table" or not int(n.index, 0, 256) or
+                (n.index > 0 and not int(n.plan_revision, 1, m.revision)) or
+                (n.scanning ~= nil and type(n.scanning) ~= "boolean") or
+                (n.scanning and not inside(n.origin, m.parameters.travel_bounds)) or
+                (n.route ~= nil and (type(n.route) ~= "string" or #n.route > 16384 or n.route:find("[^NESWUD]") or
+                    not int(n.offset, 0, #n.route) or not point(n.origin) or not point(n.goal))) or
+                (n.blocked ~= nil and not inside(n.blocked, m.parameters.travel_bounds)) then invalid() end
+            if n.route then
+                local p = copy(n.origin)
+                for i = 1, #n.route do
+                    local v = vectors[n.route:sub(i, i)]
+                    p.x, p.y, p.z = p.x + v[1], p.y + v[2], p.z + v[3]
+                    if not inside(p, m.parameters.travel_bounds) then invalid() end
+                    if i == n.offset and not s.intent and not equal(p, s.location.position) then invalid() end
+                end
+                if not equal(p, n.goal) then invalid() end
+            end
+            if n.payload then
+                local p = n.payload
+                if type(p) ~= "table" or type(p.data) ~= "string" or #p.data < 1 or #p.data > 131072 or
+                    type(p.digest) ~= "string" or deps.hash.digest(p.data) ~= p.digest or
+                    not inside(p.origin, m.parameters.travel_bounds) or not point(n.origin) or
+                    not equal(p.origin, n.origin) or not int(p.part, 1, math.ceil(#p.data / 1024)) or
+                    (p.upload_revision ~= nil and not int(p.upload_revision, 1, m.revision)) then invalid() end
+            end
+        end
     end
     s.survey_history = s.survey_history or {}
     if type(s.survey_history) ~= "table" or #s.survey_history > 32 then invalid() end
@@ -220,7 +250,8 @@ function M.new(s, deps, save)
             if intent.action == "scan" then
                 if not same_home(value, intent.before) or not same_home(intent.before, intent.after) or
                     intent.route_before ~= intent.route_after or
-                    not equal(value.position, M.centres(m.parameters)[m.cursor + 1]) then
+                    not equal(value.position, intent.navigation_index ~= nil and m.navigation and m.navigation.origin or
+                        M.centres(m.parameters)[m.cursor + 1]) then
                     return false, "Read-only scan recovery requires fresh calibration at the exact retained origin and facing"
                 end
                 local lease_mission, directive
@@ -243,6 +274,7 @@ function M.new(s, deps, save)
                 m.directive_revision, m.execution_lease_id = directive, intent.execution_lease_id
                 m.last_scan_ms = deps.now()
                 s.location, s.intent = copy(value), nil
+                if m.navigation then m.navigation.route, m.navigation.offset = nil, nil end
                 if runner then runner.stop() end
                 -- Navigation commits the completed calibration and reconciliation atomically.
                 phase("paused", "", "Read-only scan attempt abandoned at verified origin; explicit Resume or Cancel required", true)
@@ -266,6 +298,8 @@ function M.new(s, deps, save)
         if not m then return end
         local observed = self.unfinished() and s.location or m.home
         return {id = m.id, revision = m.revision, steps = m.steps,
+            navigation_index = m.navigation and m.navigation.scanning and m.navigation.index or nil,
+            navigation_blocked = m.navigation and copy(m.navigation.blocked) or nil,
             directive_revision = m.directive_revision, execution_lease_id = m.execution_lease_id,
             state = m.state, event = m.event, detail = m.detail, position = copy(observed.position),
             heading = observed.heading, cursor = m.cursor, scan_index = m.cursor}
@@ -290,7 +324,8 @@ function M.new(s, deps, save)
     end
     function self.update_ready(control)
         return self.unfinished() and m.state == "paused" and not m.cancel_requested and not s.intent and
-            not m.payload and m.route == "" and trusted(s.location) and same_home(s.location, m.home) and
+            not m.payload and not (m.navigation and m.navigation.payload) and
+            m.route == "" and trusted(s.location) and same_home(s.location, m.home) and
             m.event ~= "verification_required" and equipped() and
             (control == nil or (type(control) == "table" and control.id == m.id and control.command == "pause" and
                 control.state == "paused" and not control.cancel_requested and control.ack_revision == m.revision and
@@ -319,6 +354,7 @@ function M.new(s, deps, save)
         s.intent = {module = "survey", id = m.id, action = name, before = copy(s.location), after = copy(after),
             route_before = m.route, route_after = route, steps = m.steps,
             directive_revision = remote.directive_revision, scan_index = m.cursor,
+            navigation_index = m.navigation and m.navigation.scanning and m.navigation.index or nil,
             execution_lease_id = remote.execution_lease and remote.execution_lease.id}
         save()
         local lease = runner.take(remote, m.steps)
@@ -340,10 +376,19 @@ function M.new(s, deps, save)
                     m.last_scan_ms = deps.now()
                     self.pause("Invalid scanner result: " .. tostring(data)); return
                 end
-                m.payload = {data = data, digest = deps.hash.digest(data), origin = copy(s.location.position), part = 1}
+                local payload = {data = data, digest = deps.hash.digest(data), origin = copy(s.location.position), part = 1}
+                if m.navigation and m.navigation.scanning then m.navigation.payload = payload
+                else m.payload = payload end
                 m.last_scan_ms, m.state, m.event = deps.now(), "uploading", "scanned"
                 runner.stop()
-            else m.event, m.detail = "", "" end
+            else
+                if m.navigation and m.navigation.route and vectors[
+                    m.navigation.route:sub(m.navigation.offset + 1, m.navigation.offset + 1)] and
+                    not equal(s.intent.before.position, after.position) then
+                    m.navigation.offset = m.navigation.offset + 1
+                end
+                m.event, m.detail = "", ""
+            end
         else
             m.state, m.event, m.detail = "paused", "blocked", string.sub(name .. " failed: " .. tostring(detail), 1, 256)
             runner.stop()
@@ -371,14 +416,87 @@ function M.new(s, deps, save)
         local found, block = turtle["inspect" .. suffix]()
         if type(found) ~= "boolean" or (found and (type(block) ~= "table" or type(block.name) ~= "string")) or
             (not found and block ~= "No block to inspect") then self.pause("Cannot verify non-destructive destination"); return end
-        if found then self.pause("Blocked/inaccessible survey viewpoint; no digging permitted"); return end
+        if found then
+            if m.navigation then
+                m.navigation.blocked = copy(p)
+                m.navigation.route, m.navigation.offset = nil, nil
+                phase("running", "", "Observed obstruction; requesting a new CMS route")
+            else self.pause("Blocked/inaccessible survey viewpoint; no digging permitted") end
+            return
+        end
         local fuel = turtle.getFuelLevel()
-        if fuel ~= "unlimited" and (type(fuel) ~= "number" or fuel < (returning and #m.route or #m.route + 2)) then
+        if not m.navigation and fuel ~= "unlimited" and
+            (type(fuel) ~= "number" or fuel < (returning and #m.route or #m.route + 2)) then
             self.pause("Insufficient fuel for exact safe return"); return
         end
         local route = returning and m.route:sub(1, -2) or m.route .. direction
+        if m.navigation then
+            if equal(p, m.home.position) then route = ""
+            elseif m.route:sub(-1) == inverse[direction] then route = m.route:sub(1, -2) end
+        end
         if #route > 16384 then self.pause("Survey return-route budget reached"); return end
+        if m.navigation and fuel ~= "unlimited" and (type(fuel) ~= "number" or fuel < 1 + #route) then
+            self.pause("Insufficient fuel for this move and recorded safe return"); return
+        end
         action(name, after, route, turtle[name])
+    end
+    local function navigate(goal)
+        if equal(s.location.position, goal) then return true end
+        local n = m.navigation
+        if not equal(n.goal, goal) then
+            n.goal, n.route, n.offset, n.scanning = copy(goal), nil, nil, nil
+            save()
+        end
+        local plan = remote.navigation_plan
+        if not n.route and not n.scanning and not n.blocked and type(plan) == "table" and
+            plan.scan_index == n.index - 1 and plan.revision == n.plan_revision and
+            equal(plan.origin, s.location.position) and equal(plan.goal, goal) then
+            if plan.status ~= "route" then
+                self.pause(plan.status == "unreachable" and
+                    "No route within approved travel bounds using observed blockers; intervention required" or
+                    "CMS path search budget reached; no conclusion that the destination is unreachable")
+                return
+            end
+            if type(plan.route) ~= "string" or #plan.route > 16384 or plan.route:find("[^NESWUD]") then
+                error("Invalid CMS navigation route", 0)
+            end
+            local p = copy(s.location.position)
+            for direction in plan.route:gmatch(".") do
+                local v = vectors[direction]
+                p.x, p.y, p.z = p.x + v[1], p.y + v[2], p.z + v[3]
+                if not inside(p, m.parameters.travel_bounds) then error("CMS route leaves approved travel bounds", 0) end
+            end
+            if not equal(p, goal) then error("CMS route does not reach module destination", 0) end
+            local fuel = turtle.getFuelLevel()
+            if equal(goal, m.home.position) and fuel ~= "unlimited" and
+                (type(fuel) ~= "number" or fuel < #plan.route) then
+                self.pause("Insufficient fuel for CMS return route"); return
+            end
+            n.route, n.offset = plan.route, 0
+            save()
+        end
+        if n.route then
+            local direction = n.route:sub(n.offset + 1, n.offset + 1)
+            if not vectors[direction] then error("CMS route exhausted away from destination", 0) end
+            local v, p = vectors[direction], s.location.position
+            if math.max(math.abs(p.x + v[1] - n.origin.x), math.abs(p.y + v[2] - n.origin.y),
+                math.abs(p.z + v[3] - n.origin.z)) <= 8 then
+                move(direction, false); return
+            end
+            n.route, n.offset = nil, nil
+        end
+        if n.index >= 256 then self.pause("Navigation observation budget reached; review travel bounds and destination"); return end
+        local new_scan = not n.scanning
+        if new_scan then
+            n.scanning, n.origin = true, copy(s.location.position)
+        end
+        if new_scan or m.state ~= "scanning" or m.event ~= "scan_ready" then
+            phase("scanning", "scan_ready", "Observing full scanner range for CMS route planning")
+            runner.stop(); return
+        end
+        if remote.ack_revision ~= m.revision or deps.now() - m.last_scan_ms < 2000 then runner.stop(); return end
+        local scanner = deps.peripheral.find("geo_scanner")
+        action("scan", copy(s.location), m.route, function() return scanner.scanBlocks(8) end)
     end
     function self.apply(control)
         if control == nil or control == deps.null then
@@ -416,6 +534,7 @@ function M.new(s, deps, save)
             m = {version = 1, id = control.id, parameters = copy(control.parameters), home = copy(control.home),
                 state = "running", event = "prepared", detail = "", revision = 1, steps = 0, cursor = 0, route = "",
                 directive_revision = control.directive_revision, cancel_requested = false, last_scan_ms = -2000}
+            if m.parameters.smart_pathing then m.navigation = {index = 0} end
             s.survey = m
             save()
             safe()
@@ -452,11 +571,22 @@ function M.new(s, deps, save)
         end
         if not safe() then return end
         if control.command == "prepare" then return end
+        if m.navigation and m.navigation.payload then
+            if m.state ~= "uploading" then phase("uploading", "scanned", "Navigation observation awaiting acknowledgement") end
+            return
+        end
         if control.command == "return" or control.command == "cancelled" or
             control.command == "complete" or control.command == "completed" or
             m.cancel_requested or m.cursor == #M.centres(m.parameters) then
-            if m.state ~= "returning" then phase("returning", "", "Returning on retained non-destructive route"); return end
-            if #m.route > 0 then move(inverse[m.route:sub(-1)], true); return end
+            if m.state ~= "returning" and not (m.navigation and
+                (m.navigation.scanning or m.navigation.route)) then
+                phase("returning", "", "Returning on retained non-destructive route"); return
+            end
+            if not equal(s.location.position, m.home.position) then
+                if m.navigation then navigate(m.home.position)
+                else move(inverse[m.route:sub(-1)], true) end
+                return
+            end
             if turn(m.home.heading) then return end
             if not same_home(s.location, m.home) then self.pause("Survey return endpoint mismatch", true); return end
             local state = m.cancel_requested and "cancelled" or
@@ -470,6 +600,7 @@ function M.new(s, deps, save)
         end
         local target, p = m.payload and m.payload.origin or M.centres(m.parameters)[m.cursor + 1], s.location.position
         if not equal(target, p) then
+            if m.navigation then navigate(target); return end
             local direction = p.x ~= target.x and (p.x < target.x and "E" or "W") or
                 p.z ~= target.z and (p.z < target.z and "S" or "N") or (p.y < target.y and "U" or "D")
             move(direction, false); return
@@ -486,27 +617,36 @@ function M.new(s, deps, save)
         action("scan", copy(s.location), m.route, function() return scanner.scanBlocks(8) end)
     end
     function self.upload_request()
-        if not m or m.state ~= "uploading" or not m.payload or not remote or
-            remote.id ~= m.id or remote.ack_revision ~= m.revision or remote.command ~= "work" or
-            m.cancel_requested or s.intent or not equal(m.payload.origin, s.location.position) then return end
+        local navigation = m and m.navigation and m.navigation.payload
+        local p = navigation or (m and m.payload)
+        if not m or m.state ~= "uploading" or not p or not remote or
+            remote.id ~= m.id or remote.ack_revision ~= m.revision or
+            (remote.command ~= "work" and not (navigation and remote.command == "return")) or
+            (m.cancel_requested and not navigation) or s.intent or not equal(p.origin, s.location.position) then return end
         if runner then runner.stop() end
-        local p = m.payload
         if p.upload_revision == nil then p.upload_revision = m.revision; save() end
-        return {id = m.id, revision = p.upload_revision, scan_index = m.cursor, origin = copy(p.origin),
+        return {id = m.id, revision = p.upload_revision,
+            scan_index = navigation and m.navigation.index or m.cursor, navigation = navigation and true or nil,
+            origin = copy(p.origin),
             part = p.part, total = math.ceil(#p.data / 1024), digest = p.digest,
             data = p.data:sub((p.part - 1) * 1024 + 1, p.part * 1024)}
     end
     function self.upload_ack(request, response)
-        if not m or not m.payload or m.state ~= "uploading" or request.id ~= m.id or
-            request.revision ~= m.payload.upload_revision or request.part ~= m.payload.part or
-            request.digest ~= m.payload.digest then return end
+        local p = m and (request.navigation and m.navigation and m.navigation.payload or m.payload)
+        if not m or not p or m.state ~= "uploading" or request.id ~= m.id or
+            request.revision ~= p.upload_revision or request.part ~= p.part or request.digest ~= p.digest then return end
         if type(response) ~= "table" or response.ok ~= true or type(response.complete) ~= "boolean" then return end
         if request.part < request.total then
             if response.complete then self.pause("Premature scan completion acknowledgement"); return end
-            m.payload.part = m.payload.part + 1
+            p.part = p.part + 1
             save()
         elseif response.complete then
-            m.payload, m.cursor = nil, m.cursor + 1
+            if request.navigation then
+                m.navigation.payload, m.navigation.scanning = nil, nil
+                m.navigation.index = m.navigation.index + 1
+                m.navigation.plan_revision = request.revision
+                m.navigation.blocked = nil
+            else m.payload, m.cursor = nil, m.cursor + 1 end
             phase("running", "uploaded", "Scan durably acknowledged")
         end
     end

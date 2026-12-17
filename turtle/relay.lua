@@ -217,6 +217,9 @@ local function snapshot()
                 report.mining_discard_protocol = 2
             end
             if execution and navigation.survey_progress then report.survey_protocol = 1 end
+            if execution and navigation.survey_progress and not navigation.mining_unfinished() then
+                report.smart_pathing_protocol = 1
+            end
         end
     end
     if turtle then

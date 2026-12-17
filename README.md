@@ -66,10 +66,19 @@ The survey module is separate from mining. It requires an **already equipped**
 AP Geo Scanner and chunk controller, verified home/world/facing and explicitly
 approved survey/travel bounds. V1 never swaps equipment, digs, places, attacks,
 crafts or unloads items. It visits deterministic overlapping radius-eight
-viewpoints through inspected empty destinations only. A blocked viewpoint or
-return route pauses with its exact route retained; it does not excavate a path.
+viewpoints through inspected empty destinations only. New CMS surveys set
+`smart_pathing:true` and require `smart_pathing_protocol:1`: full-range navigation
+scans let CMS plan shortest six-direction paths around observed solids, including
+up/down detours. The turtle validates each route against the current destination
+and approved travel bounds, inspects every next move and rescans at range boundaries
+or new blockers. Omissions never prove air. Both outward and return routes use this
+contract; no arbitrary travel margin is added. Unreachable required viewpoints
+pause without skipped coverage; search/observation budgets pause with distinct errors.
+Old journals without the flag keep their original movement behavior.
 Bounds are fixed for the mission (survey dimensions at most 128, volume 524288,
-256 scans; travel dimensions at most 160; Y -64..319).
+256 coverage viewpoints plus at most 256 navigation observations; travel dimensions
+at most 160; Y -64..319). CMS search is bounded to 65536 expanded cells and 16384
+route moves. Search-budget exhaustion is not proof of unreachability.
 The current navigation contract has no shared prohibited-area registry: these
 approved travel bounds are the permission boundary, not a global exclusion-zone
 system. Approvals must not include areas that the turtle is forbidden to enter.
