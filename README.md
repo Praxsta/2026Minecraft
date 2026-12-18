@@ -130,6 +130,10 @@ non-reserved contents. It retraces its recorded route to unload and restores
 home facing. Keep space in the destination inventory.
 
 Travel uses inspected direct moves and overhead access, never transit digging.
+When blocked, the worker requests a CMS detour using saved survey observations
+and the live obstruction, without needing a scanner. It validates the destination
+and every step against its travel zone. A new obstruction triggers replanning;
+an unreachable destination or exhausted route budget pauses the worker.
 Only the next listed log, branch or leaf can be removed from above. The runtime
 checks its state (except leaf distance) and verifies removal. Changed or missing
 targets, blocked access or storage failure pause work. Cancellation returns and

@@ -177,6 +177,7 @@ function M.encode(blocks, encode)
 end
 function M.new(s, deps, save)
     local self, m, remote = {}, s.survey, nil
+    local detour, detour_attempts = nil, 0
     local runner, turtle = deps.execution, deps.turtle
     local function invalid() error("Invalid survey journal; inspect relay-navigation.json", 0) end
     local function route_end(home, route)
@@ -195,6 +196,7 @@ function M.new(s, deps, save)
             not int(m.revision, 1, 2000000000) or not int(m.steps, 0, 1000000) or
             not int(m.directive_revision, 1, 2000000000) or
             (m.coverage_plan ~= nil and not valid_plan(m.coverage_plan, m.parameters.travel_bounds)) or
+            (m.obstruction ~= nil and (not m.parameters.demolition or not inside(m.obstruction, m.parameters.travel_bounds))) or
             not int(m.cursor, 0, m.parameters.demolition and m.parameters.demolition.count or #viewpoints(m)) or
             (m.parameters.demolition and (m.payload or m.navigation or m.coverage_plan or
                 not int(m.delivered, 0, 1000000000) or type(m.unloaded) ~= "boolean" or
@@ -266,6 +268,7 @@ function M.new(s, deps, save)
     end
     function self.pause(detail, uncertain)
         if not self.unfinished() then return end
+        detour, m.obstruction = nil, nil
         if runner then runner.stop() end
         local event = uncertain and "verification_required" or "blocked"
         if m.state == "paused" and m.event == event and m.detail == detail then return end
@@ -376,7 +379,7 @@ function M.new(s, deps, save)
             delivered = m.delivered, unloaded = m.unloaded,
             plan_revision = m.plan_protocol == 1 and (m.coverage_plan and m.coverage_plan.revision or 0) or nil,
             navigation_index = m.navigation and m.navigation.scanning and m.navigation.index or nil,
-            navigation_blocked = m.navigation and copy(m.navigation.blocked) or nil,
+            navigation_blocked = copy(m.navigation and m.navigation.blocked or m.obstruction),
             navigation_route = m.navigation and copy(m.navigation.last_route) or nil,
             directive_revision = m.directive_revision, execution_lease_id = m.execution_lease_id,
             state = m.state, event = m.event, detail = m.detail, position = copy(observed.position),
@@ -464,6 +467,7 @@ function M.new(s, deps, save)
                     runner.stop()
                 else
                     m.cursor, m.event, m.detail = m.cursor + 1, "", "Verified removal"
+                    detour_attempts = 0
                 end
             elseif name == "dropDown" then
                 local moved = s.intent.count - turtle.getItemCount(s.intent.slot)
@@ -486,10 +490,10 @@ function M.new(s, deps, save)
                 m.last_scan_ms, m.state, m.event = deps.now(), "uploading", "scanned"
                 runner.stop()
             else
-                if m.navigation and m.navigation.route and vectors[
-                    m.navigation.route:sub(m.navigation.offset + 1, m.navigation.offset + 1)] and
+                local path = m.navigation or detour
+                if path and path.route and vectors[path.route:sub(path.offset + 1, path.offset + 1)] and
                     not equal(s.intent.before.position, after.position) then
-                    m.navigation.offset = m.navigation.offset + 1
+                    path.offset = path.offset + 1
                 end
                 m.event, m.detail = "", ""
             end
@@ -525,6 +529,12 @@ function M.new(s, deps, save)
                 m.navigation.blocked = copy(p)
                 m.navigation.route, m.navigation.offset = nil, nil
                 phase("running", "", "Observed obstruction; requesting a new CMS route")
+            elseif m.parameters.demolition and remote.detour_protocol == 1 then
+                if detour_attempts >= 64 then self.pause("CMS detour limit reached; review travel obstacles"); return end
+                detour_attempts = detour_attempts + 1
+                detour, m.obstruction = nil, copy(p)
+                phase(m.state, "", string.format("Requesting CMS route around %s at %d,%d,%d", block.name, p.x, p.y, p.z))
+                runner.stop()
             elseif climb_if_blocked then move("U", false)
             elseif m.parameters.demolition then self.pause("Travel blocked by " .. block.name .. " at " ..
                 p.x .. "," .. p.y .. "," .. p.z .. "; review before resuming")
@@ -546,6 +556,30 @@ function M.new(s, deps, save)
             self.pause("Insufficient fuel for this move and recorded safe return"); return
         end
         action(name, after, route, turtle[name])
+    end
+    local function accept_route(path, plan, goal)
+        if type(plan.route) ~= "string" or #plan.route > 16384 or plan.route:find("[^NESWUD]") then
+            error("Invalid CMS navigation route", 0)
+        end
+        local p = copy(s.location.position)
+        for direction in plan.route:gmatch(".") do
+            local v = vectors[direction]
+            p.x, p.y, p.z = p.x + v[1], p.y + v[2], p.z + v[3]
+            if not inside(p, m.parameters.travel_bounds) then error("CMS route leaves approved travel bounds", 0) end
+        end
+        if not equal(p, goal) then error("CMS route does not reach module destination", 0) end
+        local fuel = turtle.getFuelLevel()
+        if equal(goal, m.home.position) and fuel ~= "unlimited" and
+            (type(fuel) ~= "number" or fuel < #plan.route) then
+            self.pause("Insufficient fuel for CMS return route"); return false
+        end
+        path.route, path.offset, path.awaiting_plan = plan.route, 0, nil
+        return true
+    end
+    local function follow_route(path)
+        local direction = path.route:sub(path.offset + 1, path.offset + 1)
+        if not vectors[direction] then error("CMS route exhausted away from destination", 0) end
+        move(direction, false)
     end
     local function navigate(goal)
         if equal(s.location.position, goal) then return true end
@@ -571,32 +605,13 @@ function M.new(s, deps, save)
                     "CMS path search budget reached; no conclusion that the destination is unreachable")
                 return
             end
-            if type(plan.route) ~= "string" or #plan.route > 16384 or plan.route:find("[^NESWUD]") then
-                error("Invalid CMS navigation route", 0)
-            end
-            local p = copy(s.location.position)
-            for direction in plan.route:gmatch(".") do
-                local v = vectors[direction]
-                p.x, p.y, p.z = p.x + v[1], p.y + v[2], p.z + v[3]
-                if not inside(p, m.parameters.travel_bounds) then error("CMS route leaves approved travel bounds", 0) end
-            end
-            if not equal(p, goal) then error("CMS route does not reach module destination", 0) end
-            local fuel = turtle.getFuelLevel()
-            if equal(goal, m.home.position) and fuel ~= "unlimited" and
-                (type(fuel) ~= "number" or fuel < #plan.route) then
-                self.pause("Insufficient fuel for CMS return route"); return
-            end
-            n.route, n.offset, n.awaiting_plan = plan.route, 0, nil
+            if not accept_route(n, plan, goal) then return end
             n.last_route = {scan_index = plan.scan_index, revision = plan.revision}
             phase(equal(goal, m.home.position) and "returning" or "running", "",
                 "Using CMS obstacle route; " .. #plan.route .. " planned moves")
             runner.stop(); return
         end
-        if n.route then
-            local direction = n.route:sub(n.offset + 1, n.offset + 1)
-            if not vectors[direction] then error("CMS route exhausted away from destination", 0) end
-            move(direction, false); return
-        end
+        if n.route then follow_route(n); return end
         if not n.scanning and not n.blocked then
             if n.awaiting_plan then return end
             local p = s.location.position
@@ -631,12 +646,35 @@ function M.new(s, deps, save)
         if not state:match("_leaves%[") then return state end
         return (state:gsub("([%[,])distance=%d+,?", "%1"):gsub(",%]", "]"):gsub("%[%]", ""))
     end
+    local function reroute(goal)
+        if equal(s.location.position, goal) then detour, m.obstruction = nil, nil; return false end
+        if detour and not equal(detour.goal, goal) then detour = nil end
+        if detour then follow_route(detour); return true end
+        if not m.obstruction then return false end
+        local plan = remote.detour
+        if type(plan) ~= "table" or plan.revision ~= remote.ack_revision or
+            not equal(plan.origin, s.location.position) or not equal(plan.goal, goal) then
+            self.pause("Missing or mismatched CMS detour; review before resuming"); return true
+        end
+        if plan.status ~= "route" then
+            self.pause(plan.status == "unreachable" and "No CMS route inside approved travel bounds" or
+                "CMS route planning budget reached; review before resuming"); return true
+        end
+        detour = {goal = copy(goal)}
+        if accept_route(detour, plan, goal) then
+            m.obstruction = nil
+            phase(m.state, "", "Using CMS obstacle route; " .. #plan.route .. " planned moves")
+            runner.stop()
+        end
+        return true
+    end
     local function demolish(control)
         local d, p = m.parameters.demolition, s.location.position
         if control.scan_count ~= d.count or control.coverage_plan then self.pause("Demolition plan mismatch"); return end
         local first, empty, free = inventory()
         local returning = control.command == "return" or m.cancel_requested or m.cursor == d.count
         if m.state == "paused" then
+            detour, m.obstruction, detour_attempts = nil, nil, 0
             if same_home(s.location, m.home) then m.prepared = false end
             phase("running", "", "Demolition resumed explicitly"); return
         end
@@ -647,9 +685,14 @@ function M.new(s, deps, save)
         end
         if returning or m.unloading or not m.prepared then
             if #m.route > 0 then
-                if m.state ~= "returning" then phase("returning", "", "Returning on recorded route"); return end
+                if m.state ~= "returning" then
+                    detour, m.obstruction, detour_attempts = nil, nil, 0
+                    phase("returning", "", "Returning on recorded route"); return
+                end
+                if reroute(m.home.position) then return end
                 move(inverse[m.route:sub(-1)], true); return
             end
+            detour, m.obstruction, detour_attempts = nil, nil, 0
             if not equal(p, m.home.position) then self.pause("Return journal differs from home", true); return end
             if turn(m.home.heading) then return end
             local chest = storage()
@@ -686,9 +729,12 @@ function M.new(s, deps, save)
             self.pause("Invalid or protected demolition position"); return
         end
         if m.steps + 3 * #m.route + 64 >= 1000000 then self.pause("Return home; demolition action budget low"); return end
+        if reroute({x = target.x, y = target.y + 1, z = target.z}) then return end
         if p.x ~= target.x or p.z ~= target.z then
             local ceiling = m.parameters.travel_bounds.max.y
-            if p.y <= target.y or (not inside(p, m.parameters.bounds) and p.y < ceiling) then move("U", false)
+            local box = m.parameters.bounds
+            local outside = p.x < box.min.x or p.x > box.max.x or p.z < box.min.z or p.z > box.max.z
+            if p.y <= target.y or (outside and p.y < ceiling) then move("U", false)
             elseif p.x ~= target.x then move(p.x < target.x and "E" or "W", false, p.y < ceiling)
             else move(p.z < target.z and "S" or "N", false, p.y < ceiling) end
             return
@@ -769,6 +815,10 @@ function M.new(s, deps, save)
         if control.ack_revision > m.revision or control.ack_steps > m.steps then
             self.pause("Survey coordinator ahead of physical journal", true); return
         end
+        -- An in-flight exchange can predate the worker's inspection. Wait for the matching reply.
+        if m.obstruction and control.ack_revision < m.revision and control.command ~= "pause" then
+            runner.stop(); return
+        end
         if control.ack_revision < m.revision and not runner.accepts(control, m) then return end
         if control.directive_revision < m.directive_revision then return end
         if control.directive_revision ~= m.directive_revision and control.ack_steps < m.steps then runner.stop(); return end
@@ -811,6 +861,7 @@ function M.new(s, deps, save)
         end
         if newer then flush() end
         if control.command == "pause" then
+            detour, m.obstruction = nil, nil
             if m.state ~= "paused" then phase("paused", "", "Paused; explicit Resume required") end
             return
         end
