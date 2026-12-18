@@ -80,13 +80,45 @@ local function demolition_valid(d)
     end
     return true
 end
+local function valid_approach(p)
+    local a = p.approach
+    if a == nil then return true end
+    if type(a) ~= "table" or (a.axis ~= "x" and a.axis ~= "z") or
+        not int(a.low, p.travel_bounds.min.y, p.travel_bounds.max.y) or
+        not int(a.high, a.low, p.travel_bounds.max.y) or type(a.shafts) ~= "table" or
+        #a.shafts < 1 or #a.shafts > 7 or not (p.smart_pathing or p.demolition) then return false end
+    for _, shaft in ipairs(a.shafts) do if not point(shaft) then return false end end
+    return true
+end
+local function same_approach(a, b)
+    if not a or not b then return a == b end
+    if a.axis ~= b.axis or a.low ~= b.low or a.high ~= b.high or #a.shafts ~= #b.shafts then return false end
+    for i, shaft in ipairs(a.shafts) do if not equal(shaft, b.shafts[i]) then return false end end
+    return true
+end
+local function approaching(p, params)
+    local cross = params.approach.axis == "x" and "z" or "x"
+    return p[cross] < params.bounds.min[cross] or p[cross] > params.bounds.max[cross]
+end
+local function permitted(p, params, home)
+    if not inside(p, params.travel_bounds) then return false end
+    local a = params.approach
+    if not a then return true end
+    if not approaching(p, params) then
+        return p[a.axis] >= params.bounds.min[a.axis] and p[a.axis] <= params.bounds.max[a.axis]
+    end
+    if p.x == home.x and p.z == home.z then return p.y >= home.y end
+    for _, shaft in ipairs(a.shafts) do if p.x == shaft.x and p.z == shaft.z then return false end end
+    return p.y >= a.low and p.y <= a.high
+end
 local function parameters(p)
     local volume = type(p) == "table" and box(p.bounds, 128)
     return volume and volume <= 524288 and p.radius == 8 and box(p.travel_bounds, 160) and
         (p.smart_pathing == nil or p.smart_pathing == true) and
         (p.demolition == nil or (not p.smart_pathing and demolition_valid(p.demolition) and
             p.bounds.max.y < p.travel_bounds.max.y)) and
-        inside(p.bounds.min, p.travel_bounds) and inside(p.bounds.max, p.travel_bounds) and #M.centres(p) <= 256
+        inside(p.bounds.min, p.travel_bounds) and inside(p.bounds.max, p.travel_bounds) and
+        valid_approach(p) and #M.centres(p) <= 256
 end
 local function same_slots(a, b)
     if #a ~= #b then return false end
@@ -99,7 +131,7 @@ local function same_parameters(a, b)
             a.demolition.digest == b.demolition.digest and a.demolition.count == b.demolition.count and
             a.demolition.survey_id == b.demolition.survey_id and
             same_slots(a.demolition.reserved_slots, b.demolition.reserved_slots))) and
-        a.smart_pathing == b.smart_pathing and
+        a.smart_pathing == b.smart_pathing and same_approach(a.approach, b.approach) and
         equal(a.bounds.min, b.bounds.min) and equal(a.bounds.max, b.bounds.max) and
         equal(a.travel_bounds.min, b.travel_bounds.min) and equal(a.travel_bounds.max, b.travel_bounds.max)
 end
@@ -184,7 +216,7 @@ function M.new(s, deps, save)
         local p = copy(home.position)
         for c in route:gmatch(".") do
             local v = vectors[c]; p.x, p.y, p.z = p.x + v[1], p.y + v[2], p.z + v[3]
-            if not inside(p, m.parameters.travel_bounds) then invalid() end
+            if not permitted(p, m.parameters, home.position) then invalid() end
         end
         return p
     end
@@ -234,7 +266,7 @@ function M.new(s, deps, save)
                 for i = 1, #n.route do
                     local v = vectors[n.route:sub(i, i)]
                     p.x, p.y, p.z = p.x + v[1], p.y + v[2], p.z + v[3]
-                    if not inside(p, m.parameters.travel_bounds) then invalid() end
+                    if not permitted(p, m.parameters, m.home.position) then invalid() end
                     if i == n.offset and not s.intent and not equal(p, s.location.position) then invalid() end
                 end
                 if not equal(p, n.goal) then invalid() end
@@ -521,7 +553,13 @@ function M.new(s, deps, save)
         local p = after.position
         p.x, p.y, p.z = p.x + v[1], p.y + v[2], p.z + v[3]
         if not inside(p, m.parameters.travel_bounds) then self.pause("Movement exceeds approved travel bounds"); return end
-        local found, block = turtle["inspect" .. suffix]()
+        local found, block
+        if permitted(p, m.parameters, m.home.position) then
+            found, block = turtle["inspect" .. suffix]()
+        else
+            -- Use the same bounded reroute as a physical obstruction, without entering a reserved cell.
+            found, block = true, {name = "reserved team corridor"}
+        end
         if type(found) ~= "boolean" or (found and (type(block) ~= "table" or type(block.name) ~= "string")) or
             (not found and block ~= "No block to inspect") then self.pause("Cannot verify non-destructive destination"); return end
         if found then
@@ -565,7 +603,7 @@ function M.new(s, deps, save)
         for direction in plan.route:gmatch(".") do
             local v = vectors[direction]
             p.x, p.y, p.z = p.x + v[1], p.y + v[2], p.z + v[3]
-            if not inside(p, m.parameters.travel_bounds) then error("CMS route leaves approved travel bounds", 0) end
+            if not permitted(p, m.parameters, m.home.position) then error("CMS route leaves approved travel bounds", 0) end
         end
         if not equal(p, goal) then error("CMS route does not reach module destination", 0) end
         local fuel = turtle.getFuelLevel()
@@ -580,6 +618,17 @@ function M.new(s, deps, save)
         local direction = path.route:sub(path.offset + 1, path.offset + 1)
         if not vectors[direction] then error("CMS route exhausted away from destination", 0) end
         move(direction, false)
+    end
+    local function approach(goal)
+        local a, p = m.parameters.approach, s.location.position
+        if not a or not approaching(p, m.parameters) or approaching(goal, m.parameters) then return false end
+        if p.y < a.low or p.y > a.high then move(p.y < a.low and "U" or "D", false)
+        elseif p[a.axis] ~= goal[a.axis] then
+            if a.axis == "x" then move(p.x < goal.x and "E" or "W", false)
+            else move(p.z < goal.z and "S" or "N", false) end
+        elseif a.axis == "x" then move(p.z < goal.z and "S" or "N", false)
+        else move(p.x < goal.x and "E" or "W", false) end
+        return true
     end
     local function navigate(goal)
         if equal(s.location.position, goal) then return true end
@@ -614,6 +663,7 @@ function M.new(s, deps, save)
         if n.route then follow_route(n); return end
         if not n.scanning and not n.blocked then
             if n.awaiting_plan then return end
+            if approach(goal) then return end
             local p = s.location.position
             local direction = equal(goal, m.home.position) and inverse[m.route:sub(-1)] or
                 (p.x ~= goal.x and (p.x < goal.x and "E" or "W") or
@@ -730,6 +780,7 @@ function M.new(s, deps, save)
         end
         if m.steps + 3 * #m.route + 64 >= 1000000 then self.pause("Return home; demolition action budget low"); return end
         if reroute({x = target.x, y = target.y + 1, z = target.z}) then return end
+        if approach(target) then return end
         if p.x ~= target.x or p.z ~= target.z then
             local ceiling = m.parameters.travel_bounds.max.y
             local box = m.parameters.bounds
@@ -849,6 +900,9 @@ function M.new(s, deps, save)
                 (m.navigation and m.navigation.payload) then runner.stop(); return end
             for i = 1, m.cursor do
                 if not equal(plan.points[i], viewpoints(m)[i]) then error("Revised survey changed stored scan origins", 0) end
+            end
+            for _, p in ipairs(plan.points) do
+                if not permitted(p, m.parameters, m.home.position) then error("Revised viewpoint outside assigned travel", 0) end
             end
             m.coverage_plan = copy(plan)
             if m.navigation then

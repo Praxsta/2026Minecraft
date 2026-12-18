@@ -62,6 +62,12 @@ ID whitelist; solid failed digs still pause with a reason.
 
 ## Managed Geo Scanner survey
 
+Survey and demolition advertise `approach_protocol:1`. When CMS assigns an
+approach band, the turtle changes height at its own home column, crosses the
+depot at the assigned Y levels and works inside its own strip. Other home
+columns are reserved. Direct moves, obstacle detours and returns all obey the
+same immutable reservation; pausing does not release it.
+
 The survey module is separate from mining. It requires an **already equipped**
 AP Geo Scanner and chunk controller, verified home/world/facing and explicitly
 approved survey/travel bounds. V1 never swaps equipment, digs, places, attacks,
