@@ -141,8 +141,10 @@ and the live obstruction, without needing a scanner. It validates the destinatio
 and every step against its travel zone. A new obstruction triggers replanning;
 an unreachable destination or exhausted route budget pauses the worker.
 Only the next listed log, branch or leaf can be removed from above. The runtime
-checks its state (except leaf distance) and verifies removal. Changed or missing
-targets, blocked access or storage failure pause work. Cancellation returns and
+checks its state (except leaf distance) and verifies removal. An inspection
+confirming air clears a target without digging. "Nothing to dig here" requires
+a fresh inspection confirming air. Unexpected blocks, inspection errors,
+blocked access or storage failure pause work. Cancellation returns and
 unloads; it cannot undo removals or natural leaf decay. Compatible updates require
 a verified paused home, unloaded checkpoint, no unresolved action and a release
 supporting `demolition_protocol:1`. Resume explicitly after verification.

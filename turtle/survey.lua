@@ -465,6 +465,14 @@ function M.new(s, deps, save)
         if not inside(s.location.position, m.parameters.travel_bounds) then self.pause("Outside approved travel bounds", true); return end
         return true
     end
+    local function confirmed_air(found, reason)
+        return found == false and reason == "No block to inspect" and
+            not (deps.peripheral and deps.peripheral.isPresent and deps.peripheral.isPresent("bottom"))
+    end
+    local function cleared(detail)
+        m.cursor, m.event, m.detail = m.cursor + 1, "", detail
+        detour_attempts = 0
+    end
     local function action(name, after, route, execute, evidence)
         if m.steps >= 1000000 then self.pause("Survey total action budget exhausted"); return end
         local fuel = turtle.getFuelLevel()
@@ -489,19 +497,17 @@ function M.new(s, deps, save)
         end
         m.steps, m.execution_lease_id = m.steps + 1, lease
         if m.parameters.demolition then m.unloaded = false end
-        if result then
+        if name == "digDown" and (result or (result == false and detail == "Nothing to dig here")) then
+            if confirmed_air(turtle.inspectDown()) then
+                cleared(result and "Verified removal" or "Target already clear")
+            else
+                m.state, m.event, m.detail = "paused", "blocked", "Removal not confirmed; review target"
+                runner.stop()
+            end
+        elseif result then
             s.location, m.route = after, route
             s.location.confidence = "tracked"
-            if name == "digDown" then
-                local found, reason = turtle.inspectDown()
-                if found ~= false or reason ~= "No block to inspect" then
-                    m.state, m.event, m.detail = "paused", "blocked", "Removal not confirmed; review target"
-                    runner.stop()
-                else
-                    m.cursor, m.event, m.detail = m.cursor + 1, "", "Verified removal"
-                    detour_attempts = 0
-                end
-            elseif name == "dropDown" then
+            if name == "dropDown" then
                 local moved = s.intent.count - turtle.getItemCount(s.intent.slot)
                 if moved <= 0 then
                     m.state, m.event, m.detail = "paused", "blocked", "No transfer measured; check home inventory"
@@ -793,6 +799,15 @@ function M.new(s, deps, save)
         if p.y ~= target.y + 1 then move(p.y < target.y + 1 and "U" or "D", false); return end
         local found, block = turtle.inspectDown()
         local at = target.x .. "," .. target.y .. "," .. target.z
+        if confirmed_air(found, block) then
+            -- A read-only clearance still consumes one leased step per target.
+            local lease = runner.take(remote, m.steps)
+            if not lease then return end
+            m.steps, m.execution_lease_id, m.unloaded = m.steps + 1, lease, false
+            cleared("Target already clear")
+            flush()
+            return
+        end
         if not found or not block or not block.name or not (block.name:match("_log$") or
             block.name:match("_leaves$") or block.name:match("_branch$")) or
             (block.state and (block.state.waterlogged == true or block.state.waterlogged == "true")) or
