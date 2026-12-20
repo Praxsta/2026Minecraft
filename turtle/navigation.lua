@@ -314,6 +314,46 @@ local function route_end(home, route)
     return result
 end
 
+local function inventory_snapshot(turtle, parameters)
+    local items, counts, occupied, empty = {}, {}, 0, nil
+    local reserved, fingerprints, first, free = {}, {}, nil, 0
+    for _, slot in ipairs(parameters.reserved_slots) do reserved[slot] = true end
+    if parameters.geo then reserved[parameters.geo.swap_slot] = true end
+    for slot = 1, 16 do
+        local item = turtle.getItemDetail(slot)
+        if item then
+            if not registry(item.name) or not integer(item.count, 1, 64) or
+                (item.nbt ~= nil and type(item.nbt) ~= "string") then
+                error("Unsupported inventory item/count in slot " .. slot, 0)
+            end
+            items[#items + 1] = {slot = slot, item = item.name, count = item.count}
+            fingerprints[slot] = item.nbt
+            occupied = occupied + 1
+            if not reserved[slot] then
+                counts[item.name] = (counts[item.name] or 0) + item.count
+                first = first or slot
+            end
+        elseif not reserved[slot] then empty, free = empty or slot, free + 1 end
+    end
+    return items, counts, occupied, empty, reserved, fingerprints, first, free
+end
+
+local function next_stack(turtle, items, reserved, fingerprints)
+    for _, destination in ipairs(items) do
+        if not reserved[destination.slot] then
+            for _, source in ipairs(items) do
+                if source.slot > destination.slot and not reserved[source.slot] and
+                    source.item == destination.item and fingerprints[source.slot] == fingerprints[destination.slot] then
+                    local space = turtle.getItemSpace(destination.slot)
+                    if not integer(space, 0, 64) then error("Unsupported inventory stack space", 0) end
+                    if space == 0 then break end
+                    return source, destination, math.min(space, source.count)
+                end
+            end
+        end
+    end
+end
+
 local function managed_mining(s, deps, save)
     local turtle, peripheral = deps.turtle, deps.peripheral
     local self, sent, acknowledged_route, acknowledged_revision = {}, nil, "", nil
@@ -433,24 +473,7 @@ local function managed_mining(s, deps, save)
         event(name, reason)
     end
     local function inventory()
-        local items, counts, occupied, empty = {}, {}, 0, nil
-        local reserved, fingerprints = {}, {}
-        for _, slot in ipairs(m.parameters.reserved_slots) do reserved[slot] = true end
-        if m.parameters.geo then reserved[m.parameters.geo.swap_slot] = true end
-        for slot = 1, 16 do
-            local item = turtle.getItemDetail(slot)
-            if item then
-                if not registry(item.name) or not integer(item.count, 1, 64) or
-                    (item.nbt ~= nil and type(item.nbt) ~= "string") then
-                    error("Unsupported inventory item/count in slot " .. slot, 0)
-                end
-                items[#items + 1] = {slot = slot, item = item.name, count = item.count}
-                fingerprints[slot] = item.nbt
-                occupied = occupied + 1
-                if not reserved[slot] then counts[item.name] = (counts[item.name] or 0) + item.count end
-            elseif not reserved[slot] then empty = empty or slot end
-        end
-        return items, counts, occupied, empty, reserved, fingerprints
+        return inventory_snapshot(turtle, m.parameters)
     end
     function self.update_ready(remote)
         if not m or not ({paused = true, at_home = true})[m.state] or m.event == "verification_required" or m.cancel_requested or
@@ -759,41 +782,26 @@ local function managed_mining(s, deps, save)
     end
     local function compact_inventory()
         local items, before, _, _, reserved, fingerprints = inventory()
-        for _, destination in ipairs(items) do
-            if not reserved[destination.slot] then
-                local space = turtle.getItemSpace(destination.slot)
-                if not integer(space, 0, 64) then error("Unsupported inventory stack space", 0) end
-                if space > 0 then
-                    for _, source in ipairs(items) do
-                        if source.slot > destination.slot and not reserved[source.slot] and
-                            source.item == destination.item and
-                            fingerprints[source.slot] == fingerprints[destination.slot] then
-                            turtle.select(source.slot)
-                            local count = math.min(space, source.count)
-                            action("transferTo", nil, nil, function()
-                                local _, after = inventory()
-                                local moved = source.count - turtle.getItemCount(source.slot)
-                                local received = turtle.getItemCount(destination.slot) - destination.count
-                                local valid = moved > 0 and moved == received and moved <= count
-                                for item, value in pairs(before) do
-                                    if (after[item] or 0) ~= value then valid = false end
-                                end
-                                for item, value in pairs(after) do
-                                    if (before[item] or 0) ~= value then valid = false end
-                                end
-                                if not valid then
-                                    m.state, m.event, m.detail = "paused", "verification_required",
-                                        "Inventory transfer outcome inconsistent; reconcile items before recovery"
-                                end
-                            end, "slots " .. source.slot .. " to " .. destination.slot,
-                                {destination.slot, count})
-                            return true
-                        end
-                    end
-                end
+        local source, destination, count = next_stack(turtle, items, reserved, fingerprints)
+        if not source then return false end
+        if not turtle.select(source.slot) then self.pause("Cannot select inventory source"); return true end
+        action("transferTo", nil, nil, function()
+            local _, after = inventory()
+            local moved = source.count - turtle.getItemCount(source.slot)
+            local received = turtle.getItemCount(destination.slot) - destination.count
+            local valid = moved > 0 and moved == received and moved <= count
+            for item, value in pairs(before) do
+                if (after[item] or 0) ~= value then valid = false end
             end
-        end
-        return false
+            for item, value in pairs(after) do
+                if (before[item] or 0) ~= value then valid = false end
+            end
+            if not valid then
+                m.state, m.event, m.detail = "paused", "verification_required",
+                    "Inventory transfer outcome inconsistent; reconcile items before recovery"
+            end
+        end, "slots " .. source.slot .. " to " .. destination.slot, {destination.slot, count})
+        return true
     end
     local function turn_to(heading)
         if s.location.heading == heading then return false end
@@ -1417,7 +1425,7 @@ function M.new(deps)
     if s.survey and not deps.survey_factory then
         error("Retained survey requires the verified survey runtime; refusing startup", 0)
     end
-    local survey = deps.survey_factory and deps.survey_factory.new(s, deps, save)
+    local survey = deps.survey_factory and deps.survey_factory.new(s, deps, save, inventory_snapshot, next_stack)
     local function stop(detail)
         if s.mission then
             s.mission.state, s.mission.detail = "blocked", string.sub(detail, 1, 256)

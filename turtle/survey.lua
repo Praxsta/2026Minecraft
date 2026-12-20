@@ -207,7 +207,7 @@ function M.encode(blocks, encode)
     if type(data) ~= "string" or #data > 131072 then error("Scan exceeds bounded payload limit", 0) end
     return data
 end
-function M.new(s, deps, save)
+function M.new(s, deps, save, inventory_snapshot, next_stack)
     local self, m, remote = {}, s.survey, nil
     local detour, detour_attempts = nil, 0
     local runner, turtle = deps.execution, deps.turtle
@@ -306,10 +306,28 @@ function M.new(s, deps, save)
         if m.state == "paused" and m.event == event and m.detail == detail then return end
         phase("paused", event, detail)
     end
+    local function transfer_valid(t)
+        if not m.parameters.demolition or not int(t.slot, 1, 16) or not int(t.destination, 1, 16) or
+            t.slot <= t.destination or not int(t.count, 1, 64) or not int(t.amount, 1, t.count) or
+            not int(t.before_count, 1, 64 - t.amount) or type(t.item) ~= "string" or
+            (t.nbt ~= nil and type(t.nbt) ~= "string") then return false end
+        for _, slot in ipairs(m.parameters.demolition.reserved_slots) do
+            if slot == t.slot or slot == t.destination then return false end
+        end
+        return true
+    end
+    local function transfer_matches(t, moved)
+        local source, destination = turtle.getItemDetail(t.slot), turtle.getItemDetail(t.destination)
+        return destination and destination.name == t.item and destination.nbt == t.nbt and
+            destination.count == t.before_count + moved and
+            ((not source and t.count == moved) or (source and source.name == t.item and
+                source.nbt == t.nbt and source.count == t.count - moved))
+    end
     function self.intent_valid(intent)
         if not (m and type(intent) == "table" and intent.module == "survey" and intent.id == m.id and
             ({forward = true, up = true, down = true, turnLeft = true, turnRight = true, scan = not m.parameters.demolition,
                 digDown = m.parameters.demolition and intent.target and inside(intent.target, m.parameters.bounds),
+                transferTo = intent.action == "transferTo" and transfer_valid(intent),
                 dropDown = m.parameters.demolition and int(intent.slot, 1, 16) and int(intent.count, 1, 64)})[intent.action] and
             location(intent.before) and location(intent.after) and
             type(intent.route_before) == "string" and type(intent.route_after) == "string" and
@@ -366,9 +384,13 @@ function M.new(s, deps, save)
                 phase("paused", "", "Read-only scan attempt abandoned at verified origin; explicit Resume or Cancel required", true)
                 return true
             end
-            if intent.action == "digDown" or intent.action == "dropDown" then
+            if intent.action == "digDown" or intent.action == "dropDown" or intent.action == "transferTo" then
                 if not same_home(value, intent.before) then return false, "Verify the exact demolition action position" end
-                if intent.action == "dropDown" then
+                if intent.action == "transferTo" then
+                    if not transfer_matches(intent, 0) and not transfer_matches(intent, intent.amount) then
+                        return false, "Reconcile interrupted inventory stacks before recovery"
+                    end
+                elseif intent.action == "dropDown" then
                     local item = turtle.getItemDetail(intent.slot)
                     if item and (item.name ~= intent.item or item.count > intent.count) then
                         return false, "Reconcile interrupted deposit slot before recovery"
@@ -393,15 +415,8 @@ function M.new(s, deps, save)
         return true
     end
     local function inventory()
-        local reserved, free, first, empty = {}, 0
-        for _, slot in ipairs(m.parameters.demolition.reserved_slots) do reserved[slot] = true end
-        for slot = 1, 16 do
-            if not reserved[slot] then
-                if turtle.getItemCount(slot) > 0 then first = first or slot
-                else empty, free = empty or slot, free + 1 end
-            end
-        end
-        return first, empty, free
+        local items, _, _, empty, reserved, fingerprints, first, free = inventory_snapshot(turtle, m.parameters.demolition)
+        return first, empty, free, items, reserved, fingerprints
     end
     function self.progress()
         if not m then return end
@@ -494,6 +509,10 @@ function M.new(s, deps, save)
             s.location.confidence = "uncertain"
             self.pause("Survey action outcome uncertain: " .. tostring(result), true)
             error("Survey action outcome uncertain; retained intent", 0)
+        end
+        if name == "transferTo" and not transfer_matches(s.intent, result and s.intent.amount or 0) then
+            self.pause("Inventory transfer inconsistent; reconcile stacks before recovery", true)
+            return
         end
         m.steps, m.execution_lease_id = m.steps + 1, lease
         if m.parameters.demolition then m.unloaded = false end
@@ -727,17 +746,29 @@ function M.new(s, deps, save)
     local function demolish(control)
         local d, p = m.parameters.demolition, s.location.position
         if control.scan_count ~= d.count or control.coverage_plan then self.pause("Demolition plan mismatch"); return end
-        local first, empty, free = inventory()
+        local first, empty, free, items, reserved, fingerprints = inventory()
         local returning = control.command == "return" or m.cancel_requested or m.cursor == d.count
         if m.state == "paused" then
             detour, m.obstruction, detour_attempts = nil, nil, 0
             if same_home(s.location, m.home) then m.prepared = false end
             phase("running", "", "Demolition resumed explicitly"); return
         end
-        if not returning and not m.unloading and m.prepared and
-            (free < 3 or #m.route >= 15000) then
-            m.unloading = true
-            phase("returning", "", "Returning to unload and reset route"); return
+        if not returning and not m.unloading and m.prepared and control.command == "work" then
+            if #m.route < 15000 and m.steps + 3 * #m.route + 64 < 1000000 then
+                local source, destination, amount = next_stack(turtle, items, reserved, fingerprints)
+                if source then
+                    if not turtle.select(source.slot) then self.pause("Cannot select inventory source"); return end
+                    action("transferTo", copy(s.location), m.route, function()
+                        return turtle.transferTo(destination.slot, amount)
+                    end, {slot = source.slot, destination = destination.slot, item = source.item,
+                        nbt = fingerprints[source.slot], count = source.count, before_count = destination.count, amount = amount})
+                    return
+                end
+            end
+            if free < 3 or #m.route >= 15000 then
+                m.unloading = true
+                phase("returning", "", "Returning to unload and reset route"); return
+            end
         end
         if returning or m.unloading or not m.prepared then
             if #m.route > 0 then

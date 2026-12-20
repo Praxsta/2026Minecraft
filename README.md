@@ -145,7 +145,10 @@ checks its state (except leaf distance) and verifies removal. An inspection
 confirming air clears a target without digging. "Nothing to dig here" requires
 a fresh inspection confirming air. Unexpected blocks, inspection errors,
 blocked access or storage failure pause work. Cancellation returns and
-unloads; it cannot undo removals or natural leaf decay. Compatible updates require
+unloads; it cannot undo removals or natural leaf decay. During work, demolition
+uses mining's stack planner to merge matching non-reserved drops before checking
+the three-empty-slot buffer. Each transfer is leased and journalled separately,
+and never counts as a deposit. Compatible updates require
 a verified paused home, unloaded checkpoint, no unresolved action and a release
 supporting `demolition_protocol:1`. Resume explicitly after verification.
 
