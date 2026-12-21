@@ -354,6 +354,30 @@ local function next_stack(turtle, items, reserved, fingerprints)
     end
 end
 
+-- Every edge goes to an earlier journal prefix. A shortcut is one physical
+-- step, never a teleport, and the original outward frontier stays intact.
+local function mining_return(route)
+    local costs, shortcuts, best = {[0] = 0}, {}, {[0] = 0}
+    -- Separate all offsets from -4096 to 4096, including on 32-bit Lua.
+    local stride = 8193.0
+    local order = {"N", "E", "S", "W", "U", "D"}
+    local offsets = {E = 1, W = -1, U = stride, D = -stride, S = stride * stride, N = -stride * stride}
+    local position = 0
+    for i = 1, #route do
+        position = position + offsets[route:sub(i, i)]
+        costs[i] = costs[i - 1] + 1
+        for _, direction in ipairs(order) do
+            local earlier = best[position + offsets[direction]]
+            if earlier and costs[earlier] + 1 < costs[i] then
+                costs[i] = costs[earlier] + 1
+                shortcuts[i] = {direction = direction, keep = earlier}
+            end
+        end
+        if not best[position] or costs[i] < costs[best[position]] then best[position] = i end
+    end
+    return {route = route, costs = costs, shortcuts = shortcuts}
+end
+
 local function managed_mining(s, deps, save)
     local turtle, peripheral = deps.turtle, deps.peripheral
     local self, sent, acknowledged_route, acknowledged_revision = {}, nil, "", nil
@@ -369,6 +393,11 @@ local function managed_mining(s, deps, save)
         return true
     end
     local m = s.managed
+    local home_path
+    local function return_path()
+        if not home_path or home_path.route:sub(1, #m.route) ~= m.route then home_path = mining_return(m.route) end
+        return home_path
+    end
     if m then
         if type(m) ~= "table" or not uuid(m.id) or not mining_parameters(m.parameters) or
             not search_valid(m.parameters, m.search) or
@@ -539,6 +568,7 @@ local function managed_mining(s, deps, save)
         end
         sent = {revision = m.revision, route = m.route}
         return {id = m.id, state = m.state, revision = m.revision, steps = m.steps,
+            return_remaining = m.state == "returning" and return_path().costs[#m.route] or nil,
             detail = m.detail, event = m.event, target_index = m.target_index,
             directive_revision = m.directive_revision,
             execution_lease_id = m.execution_lease_id,
@@ -858,7 +888,7 @@ local function managed_mining(s, deps, save)
             else m.repeated = m.repeated + 1 end
         end, block.name)
     end
-    local function move(direction, mode)
+    local function move(direction, mode, shortcut)
         if equip("minecraft:diamond_pickaxe") then return end
         if direction_heading[direction] and turn_to(direction_heading[direction]) then return end
         local vector = directions[direction]
@@ -879,12 +909,20 @@ local function managed_mining(s, deps, save)
         if not found and block ~= "No block to inspect" then self.pause("Cannot verify destination"); return end
         local solid, reason = solid_destination(turtle, suffix, found, block)
         if solid == nil then self.pause(reason); return end
+        if shortcut and found then
+            home_path.shortcuts[#m.route] = nil
+            home_path.costs[#m.route] = home_path.costs[#m.route - 1] + 1
+            m.detail = "Shortcut obstructed; following recorded return"
+            flush()
+            return
+        end
         if solid then
             local side = direction == "U" and "top" or direction == "D" and "bottom" or "front"
             drill(suffix, side, block, mode, false)
             return
         end
-        local next_route = mode == "return" and m.route:sub(1, -2) or m.route .. direction
+        local next_route = shortcut and m.route:sub(1, shortcut.keep) or
+            (mode == "return" and m.route:sub(1, -2) or m.route .. direction)
         if #next_route > route_limit(m.parameters) then event("cycle_budget", "Route budget reached; awaiting CMS return"); return end
         action(name, destination, next_route, function()
             m.repeated = 0
@@ -1255,11 +1293,14 @@ local function managed_mining(s, deps, save)
         if remote.command == "return" then
             if m.state ~= "returning" then
                 if m.state == "working" then m.frontier = m.route end
+                home_path = nil
                 m.state, m.event = "returning", ""
                 flush()
                 return
             end
-            if #m.route > 0 then move(opposite[m.route:sub(-1)], "return")
+            if #m.route > 0 then
+                local shortcut = return_path().shortcuts[#m.route]
+                move(shortcut and shortcut.direction or opposite[m.route:sub(-1)], "return", shortcut)
             elseif turn_to(m.home.heading) then return
             elseif m.event ~= "arrived" then event("arrived", "At home; awaiting CMS deposit") end
             return

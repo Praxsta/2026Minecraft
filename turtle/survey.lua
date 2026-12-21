@@ -210,6 +210,7 @@ end
 function M.new(s, deps, save, inventory_snapshot, next_stack)
     local self, m, remote = {}, s.survey, nil
     local detour, detour_attempts = nil, 0
+    local home_request, shortcut, shortcut_blocked
     local runner, turtle = deps.execution, deps.turtle
     local function invalid() error("Invalid survey journal; inspect relay-navigation.json", 0) end
     local function route_end(home, route)
@@ -290,6 +291,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         if not defer_save then save() end
     end
     local function phase(state, event, detail, defer_save)
+        if state ~= "returning" then home_request, shortcut, shortcut_blocked = nil, nil, nil end
         m.state, m.event, m.detail = state, event, string.sub(detail or "", 1, 256)
         flush(defer_save)
     end
@@ -421,7 +423,14 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
     function self.progress()
         if not m then return end
         local observed = self.unfinished() and s.location or m.home
+        local path = shortcut or detour or m.navigation
+        local remaining = #m.route
+        if path and path.route and path.goal and equal(path.goal, m.home.position) then
+            remaining = #path.route - path.offset
+        end
         return {id = m.id, revision = m.revision, steps = m.steps,
+            request_home = m.state == "returning" and home_request and true or nil,
+            return_remaining = m.state == "returning" and remaining or nil,
             demolition = m.parameters.demolition and m.parameters.demolition.digest,
             delivered = m.delivered, unloaded = m.unloaded,
             plan_revision = m.plan_protocol == 1 and (m.coverage_plan and m.coverage_plan.revision or 0) or nil,
@@ -547,7 +556,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 m.last_scan_ms, m.state, m.event = deps.now(), "uploading", "scanned"
                 runner.stop()
             else
-                local path = m.navigation or detour
+                local path = shortcut or m.navigation or detour
                 if path and path.route and vectors[path.route:sub(path.offset + 1, path.offset + 1)] and
                     not equal(s.intent.before.position, after.position) then
                     path.offset = path.offset + 1
@@ -588,6 +597,14 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         if type(found) ~= "boolean" or (found and (type(block) ~= "table" or type(block.name) ~= "string")) or
             (not found and block ~= "No block to inspect") then self.pause("Cannot verify non-destructive destination"); return end
         if found then
+            if shortcut then
+                shortcut = nil
+                shortcut_blocked = m.parameters.demolition ~= nil
+                if not m.navigation and not m.parameters.demolition then
+                    phase("returning", "", "Shortcut obstructed; retracing recorded route")
+                    return
+                end
+            end
             if m.navigation then
                 m.navigation.blocked = copy(p)
                 m.navigation.route, m.navigation.offset = nil, nil
@@ -610,7 +627,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             self.pause("Insufficient fuel for exact safe return"); return
         end
         local route = returning and m.route:sub(1, -2) or m.route .. direction
-        if m.navigation or m.parameters.demolition and not returning then
+        if m.navigation or (m.parameters.demolition or shortcut) and not returning then
             if equal(p, m.home.position) then route = ""
             elseif m.route:sub(-1) == inverse[direction] then route = m.route:sub(1, -2) end
         end
@@ -643,6 +660,43 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         local direction = path.route:sub(path.offset + 1, path.offset + 1)
         if not vectors[direction] then error("CMS route exhausted away from destination", 0) end
         move(direction, false)
+    end
+    local function begin_return(reason)
+        detour, m.obstruction, shortcut, home_request, shortcut_blocked = nil, nil, nil, nil, nil
+        local p, home = s.location.position, m.home.position
+        local distance = math.abs(p.x - home.x) + math.abs(p.y - home.y) + math.abs(p.z - home.z)
+        if distance > 0 and #m.route > distance then
+            home_request = m.revision + 1
+            runner.stop()
+        end
+        phase("returning", "", reason)
+    end
+    local function shortcut_home()
+        if home_request then
+            if remote.ack_revision < home_request then runner.stop(); return true end
+            home_request = nil
+            local plan, fuel = remote.home_plan, turtle.getFuelLevel()
+            -- Reserve enough to reverse every new move and still retrace the original path.
+            if type(plan) == "table" and plan.revision == remote.ack_revision and
+                point(plan.origin) and equal(plan.origin, s.location.position) and
+                point(plan.goal) and equal(plan.goal, m.home.position) and type(plan.route) == "string" and
+                #plan.route > 0 and #plan.route <= 1024 and #plan.route < #m.route and #m.route + #plan.route <= 16384 and
+                m.steps + 3 * (#m.route + 2 * #plan.route) + 64 < 1000000 and
+                (fuel == "unlimited" or type(fuel) == "number" and fuel >= #m.route + 2 * #plan.route) then
+                shortcut = {goal = copy(m.home.position)}
+                if not accept_route(shortcut, plan, m.home.position) then return true end
+                if m.navigation then
+                    m.navigation.goal, m.navigation.route, m.navigation.offset = copy(m.home.position), nil, nil
+                end
+                phase("returning", "", "CMS shortcut home: " .. #plan.route .. " moves instead of " .. #m.route)
+                return true
+            else
+                phase("returning", "", "Following recorded route home")
+            end
+        end
+        if not shortcut then return false end
+        follow_route(shortcut)
+        return true
     end
     local function approach(goal)
         local a, p = m.parameters.approach, s.location.position
@@ -731,11 +785,18 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             not equal(plan.origin, s.location.position) or not equal(plan.goal, goal) then
             self.pause("Missing or mismatched CMS detour; review before resuming"); return true
         end
+        if shortcut_blocked and equal(goal, m.home.position) and
+            (plan.status == "unreachable" or plan.status == "budget_exhausted") then
+            shortcut_blocked, m.obstruction = nil, nil
+            phase("returning", "", "Shortcut blocked; retracing recorded route")
+            return true
+        end
         if plan.status ~= "route" then
             self.pause(plan.status == "unreachable" and "No CMS route inside approved travel bounds" or
                 "CMS route planning budget reached; review before resuming"); return true
         end
         detour = {goal = copy(goal)}
+        shortcut_blocked = nil
         if accept_route(detour, plan, goal) then
             m.obstruction = nil
             phase(m.state, "", "Using CMS obstacle route; " .. #plan.route .. " planned moves")
@@ -767,19 +828,20 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             end
             if free < 3 or #m.route >= 15000 then
                 m.unloading = true
-                phase("returning", "", "Returning to unload and reset route"); return
+                begin_return("Returning to unload and reset route"); return
             end
         end
         if returning or m.unloading or not m.prepared then
             if #m.route > 0 then
                 if m.state ~= "returning" then
                     detour, m.obstruction, detour_attempts = nil, nil, 0
-                    phase("returning", "", "Returning on recorded route"); return
+                    begin_return("Returning home"); return
                 end
+                if shortcut_home() then return end
                 if reroute(m.home.position) then return end
                 move(inverse[m.route:sub(-1)], true); return
             end
-            detour, m.obstruction, detour_attempts = nil, nil, 0
+            detour, m.obstruction, detour_attempts, shortcut = nil, nil, 0, nil
             if not equal(p, m.home.position) then self.pause("Return journal differs from home", true); return end
             if turn(m.home.heading) then return end
             local chest = storage()
@@ -976,10 +1038,17 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             control.command == "complete" or control.command == "completed" or
             m.cancel_requested or m.cursor == #viewpoints(m) then
             if m.state ~= "returning" and not (m.navigation and
-                (m.navigation.scanning or m.navigation.route)) then
-                phase("returning", "", "Returning on retained non-destructive route"); return
+                (m.navigation.scanning or m.navigation.route and equal(m.navigation.goal, m.home.position))) then
+                if m.navigation and m.navigation.route then
+                    m.navigation.route, m.navigation.offset = nil, nil
+                end
+                if not (m.navigation and (m.navigation.blocked or m.navigation.awaiting_plan)) then
+                    begin_return("Returning home")
+                else phase("returning", "", "Returning around an obstruction") end
+                return
             end
             if not equal(s.location.position, m.home.position) then
+                if shortcut_home() then return end
                 if m.navigation then navigate(m.home.position)
                 else move(inverse[m.route:sub(-1)], true) end
                 return

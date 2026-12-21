@@ -74,7 +74,10 @@ approved survey/travel bounds. V1 never swaps equipment, digs, places, attacks,
 crafts or unloads items. It visits deterministic overlapping radius-eight
 viewpoints through inspected empty destinations only. New CMS surveys set
 `smart_pathing:true` and require `smart_pathing_protocol:1`: clear travel uses
-inspected direct steps, and returning reuses the exact recorded route.
+inspected direct steps. Survey and demolition request a shorter CMS route home
+when the recorded trip exceeds straight grid distance. Every move is inspected
+and journalled; the exact travelled path remains available if there is no
+shorter plan, insufficient reserve for a shortcut, or an older CMS.
 An inspected obstruction triggers a full-range navigation scan so CMS can plan
 a shortest six-direction detour around observed solids, including up/down.
 The turtle validates the entire route against the current destination and travel
@@ -132,7 +135,7 @@ or cancellation. Ordinary reboot and conflicting physical missions remain blocke
 Demolition requires a separately approved survey-based plan, an equipped diamond
 pickaxe and chunk controller, and an inventory peripheral below verified home.
 There is no automatic equipment swap. Before leaving, the turtle deposits all
-non-reserved contents. It retraces its recorded route to unload and restores
+non-reserved contents. It returns via inspected shortcuts or the recorded route to unload and restores
 home facing. Keep space in the destination inventory.
 
 Travel uses inspected direct moves and overhead access, never transit digging.
@@ -154,7 +157,10 @@ supporting `demolition_protocol:1`. Resume explicitly after verification.
 
 ## Pause, cancel and recovery
 
-- **Return:** return along the retained route, deposit, then pause.
+- **Return:** return using the retained route, deposit, then pause. Managed
+  mining can cross to a face-adjacent earlier position on that route after
+  inspecting air. A blocked shortcut falls back to normal retracing, never
+  drilling to open a shortcut. The full outbound frontier remains for Resume.
 - **Resume:** explicitly continue the same mission after recovery checks.
 - **Cancel:** stop outward work, return/deposit and confirm cancellation.
   A queued request is not proof the turtle stopped or reached home.
