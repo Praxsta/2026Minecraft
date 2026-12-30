@@ -136,6 +136,8 @@ local function stance(target, method)
 end
 local square = {1, 2, 5, 6}
 local recipes = {
+    furnaces = {input = "minecraft:cobblestone", amount = 64,
+        {slots = {1,2,3,5,7,9,10,11}, output = "minecraft:furnace", count = 8}},
     stage_supply = {},
     chests = {input = "regions_unexplored:blackwood_log", amount = 16,
         {slots = {1}, output = "regions_unexplored:blackwood_planks", count = 64},
@@ -154,10 +156,15 @@ local recipes = {
     glass_pane = {input = "minecraft:glass", amount = 24,
         {slots = {1,2,3,5,6,7}, output = "minecraft:glass_pane", count = 64}}
 }
+local cargo = {}
+for _, name in ipairs({"dark_oak_log", "spruce_log", "coal", "raw_iron", "raw_copper", "sand", "clay_ball"}) do
+    cargo["minecraft:" .. name] = true
+end
 local function demolition_valid(d)
     if type(d) == "table" and d.delivery ~= nil then
         local v = d.delivery
-        if not d.building or d.count ~= 1 or type(v) ~= "table" or not cubes[v.item] or
+        if not d.building or d.count ~= 1 or type(v) ~= "table" or not (cubes[v.item] or cargo[v.item]) or
+            (v.pickup ~= nil and (v.pickup ~= true or not int(v.quantity, 1, 64))) or
             not int(v.quantity, 1, 1728) or not point(v.target) or not placements[v.target.state] or
             placements[v.target.state].item ~= "minecraft:chest" then return false end
     end
@@ -225,6 +232,7 @@ local function same_parameters(a, b)
             ((not a.demolition.delivery and not b.demolition.delivery) or
                 (a.demolition.delivery and b.demolition.delivery and a.demolition.delivery.item == b.demolition.delivery.item and
                 a.demolition.delivery.quantity == b.demolition.delivery.quantity and
+                a.demolition.delivery.pickup == b.demolition.delivery.pickup and
                 equal(a.demolition.delivery.target, b.demolition.delivery.target) and
                 a.demolition.delivery.target.state == b.demolition.delivery.target.state)) and
             a.demolition.digest == b.demolition.digest and a.demolition.count == b.demolition.count and
@@ -500,6 +508,10 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
     local function delivered(intent, moved)
         local v = m.parameters.demolition.delivery
         local item = turtle.getItemDetail(intent.slot)
+        if v.pickup then
+            return depot_count(v) == v.quantity - moved and
+                ((not item and moved == 0) or (item and item.name == v.item and not item.nbt and item.count == moved))
+        end
         return depot_count(v) == intent.stock + moved and
             ((not item and intent.count == moved) or (item and item.name == v.item and
             not item.nbt and item.count == intent.count - moved))
@@ -508,7 +520,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         local d = m and m.parameters.demolition
         if not (m and type(intent) == "table" and intent.module == "survey" and intent.id == m.id and
             ({forward = true, up = true, down = true, turnLeft = true, turnRight = true, scan = not m.parameters.demolition,
-                deliver = d and d.delivery and int(intent.slot, 1, 16) and int(intent.count, 1, 64) and
+                collect = d and d.delivery and d.delivery.pickup and intent.slot == 1 and intent.amount == d.delivery.quantity,
+                deliver = d and d.delivery and not d.delivery.pickup and int(intent.slot, 1, 16) and int(intent.count, 1, 64) and
                     int(intent.amount, 1, intent.count) and int(intent.stock, 0, d.delivery.quantity - intent.amount),
                 stageSlot = d and d.building and same_home(s.location, m.home) and int(intent.source, 2, 4096) and
                     int(intent.count, 1, 64) and type(intent.item) == "string",
@@ -545,7 +558,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 return false, "Interrupted survey action does not match the retained journal"
             end
             if m.parameters.demolition then m.unloaded = false end
-            if intent.action == "deliver" then
+            if intent.action == "deliver" or intent.action == "collect" then
                 if not same_home(value, intent.before) or not (delivered(intent, 0) or delivered(intent, intent.amount)) then
                     return false, "Reconcile delivery chest and cargo before recovery"
                 end
@@ -778,13 +791,13 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             self.pause("Survey action outcome uncertain: " .. tostring(result), true)
             error("Survey action outcome uncertain; retained intent", 0)
         end
-        if name == "deliver" then
+        if name == "deliver" or name == "collect" then
             local intent = s.intent
             if not result or not delivered(intent, intent.amount) then
                 self.pause("Delivery uncertain; verify cargo and destination", true); return
             end
             m.steps, m.execution_lease_id, s.intent = m.steps + 1, lease, nil
-            if intent.stock + intent.amount == m.parameters.demolition.delivery.quantity then
+            if name == "collect" or intent.stock + intent.amount == m.parameters.demolition.delivery.quantity then
                 cleared("Verified depot stock")
             else
                 m.detail = "Delivered " .. intent.amount .. " items; restocking"
@@ -1354,7 +1367,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             for slot = 1, chest.size() do if not items[slot] then available = true; break end end
             if not available and not d.building then self.pause("Home inventory full; make space before departure"); return end
             m.prepared, m.unloading = true, false
-            m.loading = d.building
+            if not (d.delivery and d.delivery.pickup) then m.loading = d.building end
             phase("running", "", "Home inventory verified")
             runner.stop(); return
         end
@@ -1416,7 +1429,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 if m.state == "running" and s.location.position.y == target.y + 1 then checked_floor = m.cursor end
                 return
             end
-            if #m.route >= 15000 or not material and not equal(p, goal) then
+            if #m.route >= 15000 or not material and not equal(p, goal) and not (d.delivery and d.delivery.pickup) then
                 m.unloading = true
                 begin_return("Restocking " .. required); return
             end
@@ -1445,7 +1458,18 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             if not stock or stock > d.delivery.quantity then
                 self.pause("Verify single chest, item and stock at destination"); return
             end
-            if stock == d.delivery.quantity then
+            if d.delivery.pickup and stock == d.delivery.quantity and not first then
+                if not turtle.select(1) then self.pause("Cannot select pickup slot"); return end
+                local amount = d.delivery.quantity
+                action("collect", copy(s.location), m.route, function() return turtle.suckDown(amount) end,
+                    {slot = 1, amount = amount})
+                return
+            end
+            if d.delivery.pickup and not (stock == 0 and material and material.slot == 1 and
+                material.count == d.delivery.quantity and #items == 1) then
+                self.pause("Pickup requires the exact approved stack"); return
+            end
+            if d.delivery.pickup or stock == d.delivery.quantity then
                 local lease = runner.take(remote, m.steps)
                 if not lease then return end
                 m.steps, m.execution_lease_id = m.steps + 1, lease

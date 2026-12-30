@@ -238,6 +238,7 @@ local function snapshot()
                 report.demolition_protocol = 1
                 report.building_protocol = 1
                 report.delivery_protocol = 1
+                report.pickup_protocol = 1
                 local tools = report.preflight.equipment
                 if type(turtle.craft) == "function" and tools and
                     (tools.left == "minecraft:crafting_table" or tools.right == "minecraft:crafting_table") then
