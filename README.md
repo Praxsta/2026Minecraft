@@ -130,6 +130,17 @@ A compatible update can
 retain a paused home survey only with no unresolved action, pending scan/upload
 or cancellation. Ordinary reboot and conflicting physical missions remain blocked.
 
+## Stationary crafting
+
+An idle calibrated workbench turtle observes its front inventory; other idle
+turtles observe the one below. Only plain item counts fitting the exchange
+budget are reported. Crafting requires a workbench and chunk controller, starts
+empty and returns materials to the same inventory. It never moves or digs.
+The site-work journal stores the full slot transition before every leased
+withdrawal, transfer, craft and deposit. Reserve that inventory exclusively
+during work. Cancel returns remaining materials, not the original raw inputs
+if a transformation has already succeeded.
+
 ## Managed building
 
 Building uses the survey/site-work journal, movement reservations, execution

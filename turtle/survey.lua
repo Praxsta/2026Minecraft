@@ -132,10 +132,30 @@ local function stance(target, method)
     else p.y = p.y + (method.suffix == "Up" and -1 or 1) end
     return p
 end
+local square = {1, 2, 5, 6}
+local recipes = {
+    chests = {input = "regions_unexplored:blackwood_log", amount = 16,
+        {slots = {1}, output = "regions_unexplored:blackwood_planks", count = 64},
+        {slots = {1,2,3,5,7,9,10,11}, output = "minecraft:chest", count = 8}},
+    dark_oak_planks = {input = "minecraft:dark_oak_log", amount = 16,
+        {slots = {1}, output = "minecraft:dark_oak_planks", count = 64}},
+    spruce_planks = {input = "minecraft:spruce_log", amount = 16,
+        {slots = {1}, output = "minecraft:spruce_planks", count = 64}},
+    stone_bricks = {input = "minecraft:stone", amount = 64,
+        {slots = square, output = "minecraft:stone_bricks", count = 64}},
+    polished_andesite = {input = "minecraft:andesite", amount = 64,
+        {slots = square, output = "minecraft:polished_andesite", count = 64}},
+    tuff_bricks = {input = "minecraft:tuff", amount = 64,
+        {slots = square, output = "minecraft:polished_tuff", count = 64},
+        {slots = square, output = "minecraft:tuff_bricks", count = 64}},
+    glass_pane = {input = "minecraft:glass", amount = 24,
+        {slots = {1,2,3,5,6,7}, output = "minecraft:glass_pane", count = 64}}
+}
 local function demolition_valid(d)
     if type(d) ~= "table" or not int(d.count, 1, 16384) or not uuid(d.survey_id) or
         type(d.digest) ~= "string" or #d.digest ~= 64 or not d.digest:match("^[a-f0-9]+$") or
         type(d.reserved_slots) ~= "table" or #d.reserved_slots > 8 or
+        (d.recipe ~= nil and (not recipes[d.recipe] or d.building or #d.reserved_slots > 0 or d.count > 128)) or
         (d.building ~= nil and (d.building ~= true or #d.reserved_slots ~= 0)) then return false end
     local last = 0
     for _, slot in ipairs(d.reserved_slots) do
@@ -192,7 +212,7 @@ end
 local function same_parameters(a, b)
     return parameters(a) and parameters(b) and a.radius == b.radius and
         ((not a.demolition and not b.demolition) or (a.demolition and b.demolition and
-            a.demolition.building == b.demolition.building and
+            a.demolition.building == b.demolition.building and a.demolition.recipe == b.demolition.recipe and
             a.demolition.digest == b.demolition.digest and a.demolition.count == b.demolition.count and
             a.demolition.survey_id == b.demolition.survey_id and
             same_slots(a.demolition.reserved_slots, b.demolition.reserved_slots))) and
@@ -415,11 +435,40 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             intent.action == "place" .. (method.suffix or "Down") and equal(s.location.position, stance(target, method)) and
             (not method.heading or method.heading == s.location.heading)
     end
+    local function workbench_slots()
+        local slots = {}
+        for i = 1, 16 do
+            local item = turtle.getItemDetail(i)
+            slots[i] = item and {item.name, item.count, item.nbt or ""} or false
+        end
+        return slots
+    end
+    local function slots_match(slots)
+        if type(slots) ~= "table" or #slots ~= 16 then return false end
+        for i, item in ipairs(workbench_slots()) do
+            local expected = slots[i]
+            if not item then
+                if expected ~= false then return false end
+            elseif type(expected) ~= "table" or item[1] ~= expected[1] or item[2] ~= expected[2] or
+                item[3] ~= expected[3] then return false end
+        end
+        return true
+    end
+    local function finish_station(intent)
+        m.stage = intent.next_stage
+        if intent.finished then m.cursor = m.cursor + 1 end
+        m.unloaded = true
+        for i = 1, 16 do if turtle.getItemCount(i) > 0 then m.unloaded = false end end
+        m.event, m.detail = "", intent.description
+    end
     function self.intent_valid(intent)
         local d = m and m.parameters.demolition
         if not (m and type(intent) == "table" and intent.module == "survey" and intent.id == m.id and
             ({forward = true, up = true, down = true, turnLeft = true, turnRight = true, scan = not m.parameters.demolition,
-                digDown = d and not d.building and intent.target and inside(intent.target, m.parameters.bounds),
+                station = d and d.recipe and same_home(s.location, m.home) and intent.route_after == "" and
+                    type(intent.initial) == "table" and type(intent.expected) == "table" and
+                    int(intent.next_stage, 0, #recipes[d.recipe] + 1) and type(intent.description) == "string",
+                digDown = d and not d.recipe and not d.building and intent.target and inside(intent.target, m.parameters.bounds),
                 placeDown = intent.action == "placeDown" and valid_placement(intent),
                 placeUp = intent.action == "placeUp" and valid_placement(intent),
                 place = intent.action == "place" and valid_placement(intent),
@@ -449,6 +498,18 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 return false, "Interrupted survey action does not match the retained journal"
             end
             if m.parameters.demolition then m.unloaded = false end
+            if intent.action == "station" then
+                if not same_home(value, m.home) then return false, "Verify the original crafting station" end
+                if slots_match(intent.expected) then
+                    finish_station(intent)
+                    m.steps, m.execution_lease_id = m.steps + 1, intent.execution_lease_id
+                elseif not slots_match(intent.initial) then
+                    return false, "Interrupted workbench inventory differs from both checkpoints"
+                end
+                s.location, s.intent = copy(value), nil
+                flush(true)
+                return true
+            end
             if intent.action == "scan" then
                 if not same_home(value, intent.before) or not same_home(intent.before, intent.after) or
                     intent.route_before ~= intent.route_after or
@@ -566,7 +627,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         if type(turtle.getEquippedLeft) ~= "function" or type(turtle.getEquippedRight) ~= "function" then return false end
         local a, b = turtle.getEquippedLeft(), turtle.getEquippedRight()
         a, b = a and a.name, b and b.name
-        local tool = m.parameters.demolition and "minecraft:diamond_pickaxe" or "advancedperipherals:geo_scanner"
+        local tool = m.parameters.demolition and (m.parameters.demolition.recipe and "minecraft:crafting_table" or
+            "minecraft:diamond_pickaxe") or "advancedperipherals:geo_scanner"
         return (a == tool and b == "advancedperipherals:chunk_controller") or
             (b == tool and a == "advancedperipherals:chunk_controller")
     end
@@ -590,7 +652,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
     local function safe()
         if not trusted(s.location) or s.intent then self.pause("Verify survey position and heading before Resume", true); return end
         if m.parameters.demolition then
-            if not equipped() then self.pause("Equipped diamond pickaxe and chunk controller required"); return end
+            if not equipped() then self.pause(m.parameters.demolition.recipe and "Workbench and chunk controller required" or
+                "Equipped diamond pickaxe and chunk controller required"); return end
             if not inside(s.location.position, m.parameters.travel_bounds) then self.pause("Outside claimed zone", true); return end
             return true
         end
@@ -651,6 +714,21 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             s.location.confidence = "uncertain"
             self.pause("Survey action outcome uncertain: " .. tostring(result), true)
             error("Survey action outcome uncertain; retained intent", 0)
+        end
+        if name == "station" then
+            if result and slots_match(s.intent.expected) then
+                finish_station(s.intent)
+            elseif not result and slots_match(s.intent.initial) then
+                s.intent = nil
+                self.pause("Workbench action refused: " .. tostring(detail))
+                return
+            else
+                self.pause("Workbench outcome differs from expected inventory; inspect before recovery", true)
+                return
+            end
+            m.steps, m.execution_lease_id, s.intent = m.steps + 1, lease, nil
+            flush()
+            return
         end
         if name == "transferTo" and not transfer_matches(s.intent, result and s.intent.amount or 0) then
             self.pause("Inventory transfer inconsistent; reconcile stacks before recovery", true)
@@ -994,6 +1072,107 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             phase("running", "", "Loaded " .. required)
         end
     end
+    local function station(control)
+        local d = m.parameters.demolition
+        local recipe, stage = recipes[d.recipe], m.stage or 0
+        if not same_home(s.location, m.home) or control.scan_count ~= d.count or m.route ~= "" or
+            not int(stage, 0, #recipe + 1) or not turtle.craft then
+            self.pause("Station or workbench mismatch"); return
+        end
+        if m.state == "paused" then phase("running", "", "Crafting resumed"); return end
+        local chest = deps.peripheral.wrap("front")
+        if not chest or not chest.list or not chest.size or not (chest.pushItems or chest.pullItems) then
+            self.pause("Face the verified supply inventory"); return
+        end
+        local slots = workbench_slots()
+        local function perform(slot, description, next_stage, expected, execute, finished)
+            if not turtle.select(slot) then self.pause("Cannot select workbench slot"); return end
+            action("station", copy(s.location), "", execute, {initial = slots, expected = expected,
+                description = description, next_stage = next_stage, finished = finished})
+        end
+        local function deposit(i, finished)
+            local expected = copy(slots)
+            expected[i] = false
+            perform(i, "Stored " .. slots[i][2] .. " " .. slots[i][1], finished and 0 or stage,
+                expected, function() return turtle.drop(slots[i][2]) end, finished)
+        end
+        if m.cancel_requested or control.command == "return" or m.cursor == d.count then
+            for i, item in ipairs(slots) do if item then deposit(i, false); return end end
+            m.unloaded, m.stage = true, 0
+            phase(m.cancel_requested and "cancelled" or (m.cursor == d.count and "completed" or "paused"),
+                "arrived", "Workbench empty; inventory returned")
+            runner.stop(); return
+        end
+        if stage == 0 then
+            local have = slots[1] and slots[1][2] or 0
+            if slots[1] and (slots[1][1] ~= recipe.input or slots[1][3] ~= "" or have > recipe.amount) then
+                self.pause("Unexpected workbench input"); return
+            end
+            if have == recipe.amount then
+                for i = 2, 16 do if slots[i] then deposit(i, false); return end end
+                m.stage = 1
+                stage = 1
+            else
+                local items, available, first = chest.list(), have, nil
+                for i = 1, chest.size() do
+                    local item = items[i]
+                    if item then
+                        first = first or item
+                        if item.name == recipe.input and not item.nbt then available = available + item.count end
+                    end
+                end
+                if available < recipe.amount then
+                    self.pause("Missing " .. (recipe.amount - available) .. " " .. recipe.input); return
+                end
+                local slot, amount = 1, math.min(recipe.amount - have, first.count)
+                if first.name ~= recipe.input or first.nbt then
+                    slot, amount = 16, first.count
+                    while slot > 1 and slots[slot] do slot = slot - 1 end
+                    if slot == 1 or first.nbt or amount > 64 then
+                        self.pause("Input beyond staging capacity or protected stack; return inventory"); return
+                    end
+                end
+                local expected = copy(slots)
+                expected[slot] = {first.name, amount + (slot == 1 and have or 0), ""}
+                perform(slot, "Retrieved " .. first.name, 0, expected, function() return turtle.suck(amount) end)
+                return
+            end
+        end
+        local prior = recipe[stage - 1]
+        local input, amount = prior and prior.output or recipe.input, prior and prior.count or recipe.amount
+        local operation = recipe[stage]
+        if not operation then
+            if not slots[1] or slots[1][1] ~= input or slots[1][2] ~= amount or slots[1][3] ~= "" then
+                self.pause("Crafted output mismatch"); return
+            end
+            for i = 2, 16 do if slots[i] then self.pause("Unexpected remaining components"); return end end
+            deposit(1, true); return
+        end
+        local crafts, total, empty = amount / #operation.slots, 0, nil
+        local grid = {}
+        for _, i in ipairs(operation.slots) do
+            grid[i] = true
+            if not slots[i] then empty = i end
+        end
+        for i, item in ipairs(slots) do
+            if item then
+                if not grid[i] or item[1] ~= input or item[3] ~= "" or (i ~= 1 and item[2] ~= crafts) then
+                    self.pause("Work grid differs from recipe"); return
+                end
+                total = total + item[2]
+            end
+        end
+        if total ~= amount or not slots[1] then self.pause("Work grid count mismatch"); return end
+        local expected = copy(slots)
+        if empty then
+            expected[1][2], expected[empty] = slots[1][2] - crafts, {input, crafts, ""}
+            perform(1, "Arranging " .. input, stage, expected, function() return turtle.transferTo(empty, crafts) end)
+        else
+            for i = 1, 16 do expected[i] = false end
+            expected[1] = {operation.output, operation.count, ""}
+            perform(1, "Crafted " .. operation.output, stage + 1, expected, function() return turtle.craft(crafts) end)
+        end
+    end
     local function site_work(control)
         local d, p = m.parameters.demolition, s.location.position
         if control.scan_count ~= d.count or control.coverage_plan then self.pause("Demolition plan mismatch"); return end
@@ -1305,6 +1484,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         end
         if not safe() then return end
         if control.command == "prepare" then return end
+        if m.parameters.demolition and m.parameters.demolition.recipe then station(control); return end
         if m.parameters.demolition then site_work(control); return end
         if m.navigation and m.navigation.payload then
             if m.state ~= "uploading" then phase("uploading", "scanned", "Navigation observation awaiting acknowledgement") end

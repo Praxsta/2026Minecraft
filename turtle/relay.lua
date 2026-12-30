@@ -180,6 +180,21 @@ local function survey_wire()
     return progress
 end
 
+local function stock_snapshot(side)
+    local chest = peripheral.wrap(side)
+    if not chest or not chest.list or not chest.size or not peripheral.hasType(side, "inventory") then return end
+    local size, used, items, kinds = chest.size(), 0, {}, 0
+    if size > 4096 then return end
+    for _, item in pairs(chest.list()) do
+        used = used + 1
+        if not item.nbt then
+            if not items[item.name] then kinds = kinds + 1 end
+            if kinds > 64 then return end
+            items[item.name] = (items[item.name] or 0) + item.count
+        end
+    end
+    return {side = side, size = size, free = size - used, items = items}
+end
 local function snapshot()
     local x, y, z = gps.locate(2, false)
     if navigation then navigation.observe_gps(x, y, z) end
@@ -222,6 +237,11 @@ local function snapshot()
                 report.approach_protocol = 1
                 report.demolition_protocol = 1
                 report.building_protocol = 1
+                local tools = report.preflight.equipment
+                if type(turtle.craft) == "function" and tools and
+                    (tools.left == "minecraft:crafting_table" or tools.right == "minecraft:crafting_table") then
+                    report.crafting_protocol = 1
+                end
             end
         end
     end
@@ -232,10 +252,11 @@ local function snapshot()
             if turtle.getItemCount(slot) > 0 then report.occupied_slots = report.occupied_slots + 1 end
         end
     end
-    return {
+    local request = {
         url = config.endpoint .. "/api/exchange", redirect = false, timeout = 15,
-        headers = {["Authorization"] = "Bearer " .. config.token, ["Content-Type"] = "application/json"},
-        body = textutils.serializeJSON({device_id = config.device_id, report = report, ack = saved,
+        headers = {["Authorization"] = "Bearer " .. config.token, ["Content-Type"] = "application/json"}
+    }
+    local payload = {device_id = config.device_id, report = report, ack = saved,
             automation = navigation and navigation.progress() or nil,
             mining = mining_wire(),
             survey = survey_wire(),
@@ -244,8 +265,20 @@ local function snapshot()
             reboot_ack = reboot_state and reboot_state.phase ~= "confirmed" and {
                 id = reboot_state.id, origin_boot_id = reboot_state.origin_boot_id,
                 stage = reboot_state.origin_boot_id == boot_id and "prepared" or "resumed"} or nil,
-            job = job and {id = job.id, state = job.state, elapsed_seconds = job.elapsed_seconds} or nil})
-    }
+            job = job and {id = job.id, state = job.state, elapsed_seconds = job.elapsed_seconds} or nil}
+    if report.building_protocol and report.location and report.location.confidence ~= "uncertain" and
+        peripheral and peripheral.wrap and peripheral.hasType and not navigation.survey_unfinished() then
+        local ok, stock = pcall(stock_snapshot, report.crafting_protocol and "front" or "bottom")
+        if not ok then print("Inventory unavailable: " .. tostring(stock))
+        elseif stock then
+            payload.report.stock = stock
+            local body = textutils.serializeJSON(payload)
+            if #body + #config.token + #request.url + 512 <= 4096 then request.body = body
+            else report.stock = nil; print("Inventory snapshot exceeds exchange budget") end
+        end
+    end
+    request.body = request.body or textutils.serializeJSON(payload)
+    return request
 end
 local function exchange()
     -- Snapshot and command processing share the executor lock; HTTP never holds it.
