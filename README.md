@@ -186,6 +186,9 @@ the requested empty slot and the leading stack before and after the drop.
 Pickup missions travel empty and withdraw an exact single stack from a
 dedicated bay. Ordinary depot transfers accept the item for each supported
 placement (including torches for wall torches), not a block-state string.
+Builder pickups may pin the entire initial chest balance and request part
+of its first stack. A changed balance, mixed bay or short leading stack
+stops the transfer before withdrawal. Furnace pickups remain exact.
 The workbench can craft eight furnaces per 64 cobblestone.
 The shaped recipe extension also supports buckets, nuggets, copper blocks,
 clay blocks, flower pots, blackwood planks, and selected stairs and slabs.

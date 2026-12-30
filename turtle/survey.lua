@@ -216,6 +216,8 @@ local ports = {
         items = {"stone","smooth_stone","glass","copper_ingot","iron_ingot","brick","cracked_stone_bricks","charcoal"}}
 }
 local function valid_cargo(v)
+    if v.initial ~= nil and v.port ~= "restock" and
+        (v.port or not v.pickup or not int(v.quantity, 1, 64) or not int(v.initial, v.quantity, 1728)) then return false end
     if v.port == "restock" then
         return point(v.target) and v.target.state == "sophisticatedstorage:diamond_chest" and
             not v.pickup and (cubes[v.item] or cargo[v.item]) and int(v.quantity, 1, 64) and
@@ -598,18 +600,22 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         if not found or canonical(block) ~= target.state then return nil end
         local chest = deps.peripheral.wrap("bottom")
         if not chest or not chest.list or not chest.size or chest.size() ~= 27 then return nil end
-        local count = 0
-        for _, item in pairs(chest.list()) do
-            if item.nbt or item.name ~= v.item then return nil end
-            count = count + item.count
+        local count, first, stacks = 0, nil, chest.list()
+        for index = 1, 27 do
+            local item = stacks[index]
+            if item then
+                if item.nbt or item.name ~= v.item then return nil end
+                first = first or item.count
+                count = count + item.count
+            end
         end
-        return count
+        return count, nil, first
     end
     local function delivered(intent, moved)
         local v = m.parameters.demolition.delivery
         local item = turtle.getItemDetail(intent.slot)
         if v.pickup then
-            return depot_count(v) == v.quantity - moved and
+            return depot_count(v) == (v.initial or v.quantity) - moved and
                 ((not item and moved == 0) or (item and item.name == v.item and not item.nbt and item.count == moved))
         end
         local count, lit = depot_count(v)
@@ -1628,7 +1634,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         if p.y ~= goal.y then move(p.y < goal.y and "U" or "D", false); return end
         if d.delivery then
             if method.heading and d.delivery.port and turn(method.heading) then return end
-            local stock, lit = depot_count(d.delivery)
+            local stock, lit, leading = depot_count(d.delivery)
+            local expected = d.delivery.pickup and d.delivery.initial or d.delivery.quantity
             if method.service then
                 if stock ~= d.delivery.initial or not material or material.count < d.delivery.quantity - stock then
                     self.pause("Verify supply chest, first stack and vacant source slot"); return
@@ -1637,10 +1644,13 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 (lit or stock ~= 0 or not material or material.count < d.delivery.quantity) then
                 self.pause("Charge requires an idle furnace, empty port and full batch"); return
             end
-            if not stock or stock > d.delivery.quantity then
+            if not stock or stock > expected then
                 self.pause("Verify destination inventory, item and stock"); return
             end
-            if d.delivery.pickup and stock == d.delivery.quantity and not first then
+            if d.delivery.pickup and stock == expected and not first then
+                if not d.delivery.port and (not leading or leading < d.delivery.quantity) then
+                    self.pause("Pickup exceeds the leading stack"); return
+                end
                 if not turtle.select(1) then self.pause("Cannot select pickup slot"); return end
                 local amount = d.delivery.quantity
                 action("collect", copy(s.location), m.route, function()
@@ -1649,7 +1659,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                     {slot = 1, amount = amount})
                 return
             end
-            if d.delivery.pickup and not (stock == 0 and material and material.slot == 1 and
+            if d.delivery.pickup and not (stock == expected - d.delivery.quantity and material and material.slot == 1 and
                 material.count == d.delivery.quantity and #items == 1) then
                 self.pause("Pickup requires the exact approved stack"); return
             end

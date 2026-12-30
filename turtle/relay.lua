@@ -240,6 +240,7 @@ local function snapshot()
                 report.building_protocol = 1
                 report.delivery_protocol = 1
                 report.building_cargo_protocol = 1
+                report.depot_slice_protocol = 1
                 report.pickup_protocol = 1
                 report.furnace_protocol = 1
                 report.restock_protocol = 1
