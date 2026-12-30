@@ -180,6 +180,9 @@ each deposit and returns for additional stacks up to the approved stock
 target. Mixed stock or a changed chest stops the worker.
 Deep Sophisticated Storage stock needs a separate supply hold: the builder
 does not attempt same-inventory transfers on these chests.
+For a CMS-approved staging repair, a separate service carrier can approach
+from the east and replenish the first stack from existing stock. It verifies
+the requested empty slot and the leading stack before and after the drop.
 Pickup missions travel empty and withdraw an exact single stack from a
 dedicated bay. The workbench can craft eight furnaces per 64 cobblestone.
 Furnace jobs use a surveyed machine and a fixed port per mission. Load
