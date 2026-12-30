@@ -1201,6 +1201,10 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 return
             end
             if preceding >= 16 and not stacks[1] and chest.pushItems and stacks[available].count <= 64 then
+                local found, block = turtle.inspectDown()
+                if not found or block.name:match("^sophisticatedstorage:") then
+                    self.pause("Deep supply requires separate staging; return held stacks"); return
+                end
                 local count = stacks[available].count
                 action("stageSlot", copy(s.location), "", function()
                     return chest.pushItems("bottom", available, count, 1)

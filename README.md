@@ -178,6 +178,8 @@ Depot deliveries use the builder's checked route to one surveyed single
 chest. The worker checks destination contents and cargo before and after
 each deposit and returns for additional stacks up to the approved stock
 target. Mixed stock or a changed chest stops the worker.
+Deep Sophisticated Storage stock needs a separate supply hold: the builder
+does not attempt same-inventory transfers on these chests.
 Pickup missions travel empty and withdraw an exact single stack from a
 dedicated bay. The workbench can craft eight furnaces per 64 cobblestone.
 Furnace jobs use a surveyed machine and a fixed port per mission. Load
