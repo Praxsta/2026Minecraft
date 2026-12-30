@@ -180,6 +180,9 @@ each deposit and returns for additional stacks up to the approved stock
 target. Mixed stock or a changed chest stops the worker.
 Pickup missions travel empty and withdraw an exact single stack from a
 dedicated bay. The workbench can craft eight furnaces per 64 cobblestone.
+Furnace jobs use a surveyed machine and a fixed port per mission. Load
+above, fuel from the north and collect below. The worker checks the
+furnace facing, inventory and cargo change rather than trusting a drop.
 
 ## Managed demolition
 

@@ -93,6 +93,8 @@ placements["minecraft:blue_orchid"] = {item = "minecraft:blue_orchid", floor = t
 placements["minecraft:flowering_azalea_leaves[distance=7,persistent=true,waterlogged=false]"] =
     {item = "minecraft:flowering_azalea_leaves"}
 for i, face in ipairs(names) do
+    placements["minecraft:furnace[facing=" .. face .. ",lit=false]"] =
+        {item = "minecraft:furnace", heading = names[(i + 1) % 4 + 1]}
     placements["minecraft:chest[facing=" .. face .. ",type=single,waterlogged=false]"] =
         {item = "minecraft:chest", heading = names[(i + 1) % 4 + 1]}
     placements["minecraft:wall_torch[facing=" .. face .. "]"] =
@@ -160,13 +162,28 @@ local cargo = {}
 for _, name in ipairs({"dark_oak_log", "spruce_log", "coal", "raw_iron", "raw_copper", "sand", "clay_ball"}) do
     cargo["minecraft:" .. name] = true
 end
+local ports = {
+    input = {side = "bottom", suffix = "Down", slot = 1,
+        items = {"cobblestone","stone","sand","raw_copper","raw_iron","clay_ball","stone_bricks"}},
+    fuel = {side = "front", suffix = "", heading = "south", slot = 2, items = {"coal","charcoal"}},
+    output = {side = "top", suffix = "Up", slot = 3,
+        items = {"stone","smooth_stone","glass","copper_ingot","iron_ingot","brick","cracked_stone_bricks","charcoal"}}
+}
+local function valid_cargo(v)
+    if not point(v.target) or not placements[v.target.state] then return false end
+    local item = placements[v.target.state].item
+    if not v.port then return item == "minecraft:chest" and (cubes[v.item] or cargo[v.item]) end
+    if item ~= "minecraft:furnace" or not ports[v.port] or not int(v.quantity, 1, 64) or
+        (v.port == "output") ~= (v.pickup == true) then return false end
+    for _, name in ipairs(ports[v.port].items) do if v.item == "minecraft:" .. name then return true end end
+    return not v.pickup and v.item == "regions_unexplored:blackwood_log"
+end
 local function demolition_valid(d)
     if type(d) == "table" and d.delivery ~= nil then
         local v = d.delivery
-        if not d.building or d.count ~= 1 or type(v) ~= "table" or not (cubes[v.item] or cargo[v.item]) or
+        if not d.building or d.count ~= 1 or type(v) ~= "table" or not valid_cargo(v) or
             (v.pickup ~= nil and (v.pickup ~= true or not int(v.quantity, 1, 64))) or
-            not int(v.quantity, 1, 1728) or not point(v.target) or not placements[v.target.state] or
-            placements[v.target.state].item ~= "minecraft:chest" then return false end
+            not int(v.quantity, 1, 1728) then return false end
     end
     if type(d) ~= "table" or not int(d.count, 1, 16384) or not uuid(d.survey_id) or
         type(d.digest) ~= "string" or #d.digest ~= 64 or not d.digest:match("^[a-f0-9]+$") or
@@ -233,6 +250,7 @@ local function same_parameters(a, b)
                 (a.demolition.delivery and b.demolition.delivery and a.demolition.delivery.item == b.demolition.delivery.item and
                 a.demolition.delivery.quantity == b.demolition.delivery.quantity and
                 a.demolition.delivery.pickup == b.demolition.delivery.pickup and
+                a.demolition.delivery.port == b.demolition.delivery.port and
                 equal(a.demolition.delivery.target, b.demolition.delivery.target) and
                 a.demolition.delivery.target.state == b.demolition.delivery.target.state)) and
             a.demolition.digest == b.demolition.digest and a.demolition.count == b.demolition.count and
@@ -493,6 +511,20 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
     end
     local function depot_count(v)
         local p, target = s.location.position, v.target
+        local port = ports[v.port]
+        if port then
+            if not equal(p, stance(target, port)) or port.heading and s.location.heading ~= port.heading then return nil end
+            local found, block = turtle["inspect" .. port.suffix]()
+            if not found or canonical(block):gsub("lit=true", "lit=false") ~= target.state then return nil end
+            local machine = deps.peripheral.wrap(port.side)
+            if not machine or not machine.list or not machine.size then return nil end
+            local size = machine.size()
+            if size ~= 3 and size ~= 1 and not (size == 2 and v.port == "output") then return nil end
+            local stack = machine.list()[size == 3 and port.slot or 1]
+            if not stack then return 0, block.state.lit end
+            if stack.nbt or stack.name ~= v.item then return nil end
+            return stack.count, block.state.lit
+        end
         if p.x ~= target.x or p.y ~= target.y + 1 or p.z ~= target.z then return nil end
         local found, block = turtle.inspectDown()
         if not found or canonical(block) ~= target.state then return nil end
@@ -512,7 +544,10 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             return depot_count(v) == v.quantity - moved and
                 ((not item and moved == 0) or (item and item.name == v.item and not item.nbt and item.count == moved))
         end
-        return depot_count(v) == intent.stock + moved and
+        local count, lit = depot_count(v)
+        -- An idle furnace may consume one fuel immediately after insertion.
+        local consumed = v.port == "fuel" and moved > 0 and lit == true and count == intent.stock + moved - 1
+        return (count == intent.stock + moved or consumed) and
             ((not item and intent.count == moved) or (item and item.name == v.item and
             not item.nbt and item.count == intent.count - moved))
     end
@@ -1388,6 +1423,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         if d.building then
             method = placements[target.state]
             if not method then self.pause("Unsupported placement; review build"); return end
+            if d.delivery and d.delivery.port then method = ports[d.delivery.port] end
             goal = stance(target, method)
             if not permitted(goal, m.parameters, m.home.position) then self.pause("Placement stance outside lane"); return end
             if not control.retry_index and pending > 0 then
@@ -1454,14 +1490,17 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         end
         if p.y ~= goal.y then move(p.y < goal.y and "U" or "D", false); return end
         if d.delivery then
+            if method.heading and d.delivery.port and turn(method.heading) then return end
             local stock = depot_count(d.delivery)
             if not stock or stock > d.delivery.quantity then
-                self.pause("Verify single chest, item and stock at destination"); return
+                self.pause("Verify destination inventory, item and stock"); return
             end
             if d.delivery.pickup and stock == d.delivery.quantity and not first then
                 if not turtle.select(1) then self.pause("Cannot select pickup slot"); return end
                 local amount = d.delivery.quantity
-                action("collect", copy(s.location), m.route, function() return turtle.suckDown(amount) end,
+                action("collect", copy(s.location), m.route, function()
+                    return turtle[d.delivery.port and "suckUp" or "suckDown"](amount)
+                end,
                     {slot = 1, amount = amount})
                 return
             end
@@ -1482,7 +1521,9 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             elseif not turtle.select(material.slot) then self.pause("Cannot select cargo")
             else
                 local amount = math.min(material.count, d.delivery.quantity - stock)
-                action("deliver", copy(s.location), m.route, function() return turtle.dropDown(amount) end,
+                action("deliver", copy(s.location), m.route, function()
+                    return turtle[d.delivery.port == "fuel" and "drop" or "dropDown"](amount)
+                end,
                     {slot = material.slot, count = material.count, stock = stock, amount = amount})
             end
             return
