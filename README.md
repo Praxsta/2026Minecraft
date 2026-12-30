@@ -174,6 +174,11 @@ For inventories that reject internal moves, the `stage_supply` workbench
 operation holds up to 16 leading plain stacks and pauses. Only let a builder
 collect after the hold is confirmed. Cancel the hold to restore the stacks.
 
+Depot deliveries use the builder's checked route to one surveyed single
+chest. The worker checks destination contents and cargo before and after
+each deposit and returns for additional stacks up to the approved stock
+target. Mixed stock or a changed chest stops the worker.
+
 ## Managed demolition
 
 Demolition requires a separately approved survey-based plan, an equipped diamond
