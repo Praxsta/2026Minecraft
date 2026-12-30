@@ -139,6 +139,26 @@ local function stance(target, method)
 end
 local square = {1, 2, 5, 6}
 local recipes = {
+    copper_generator = {components = {
+        {item = "minecraft:copper_ingot", slots = {1,2,3,9,10,11}},
+        {item = "minecraft:glass", slots = {5,7}}},
+        {output = "cobblegengalore:block_gen_copper", count = 1}},
+    chain = {components = {
+        {item = "minecraft:iron_nugget", slots = {1,9}},
+        {item = "minecraft:iron_ingot", slots = {5}}},
+        {output = "minecraft:chain", count = 1}},
+    lantern = {components = {
+        {item = "minecraft:iron_nugget", slots = {1,2,3,5,7,9,10,11}},
+        {item = "minecraft:torch", slots = {6}}},
+        {output = "minecraft:lantern", count = 1}},
+    dark_oak_fence = {components = {
+        {item = "minecraft:dark_oak_planks", slots = {1,3,5,7}},
+        {item = "minecraft:stick", slots = {2,6}}},
+        {output = "minecraft:dark_oak_fence", count = 3}},
+    torch = {components = {
+        {item = "minecraft:charcoal", slots = {1}},
+        {item = "minecraft:stick", slots = {5}}},
+        {output = "minecraft:torch", count = 4}},
     buckets = {input = "minecraft:iron_ingot", amount = 3,
         {slots = {1,3,6}, output = "minecraft:bucket", count = 1}},
     flower_pot = {input = "minecraft:brick", amount = 3,
@@ -1323,6 +1343,64 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 end
             end
             self.pause("Supply inventory empty; Return to restore stacks"); return
+        end
+        if recipe.components and stage < 2 then
+            local anchors, grid, needed = {}, {}, {}
+            for _, part in ipairs(recipe.components) do
+                local anchor = part.slots[1]
+                anchors[anchor] = true
+                for _, i in ipairs(part.slots) do grid[i] = part.item end
+                local stack = slots[anchor]
+                if stack and (stack[1] ~= part.item or stack[3] ~= "" or stack[2] > #part.slots) then
+                    self.pause("Unexpected workbench component"); return
+                end
+                if not stack or stack[2] < #part.slots then
+                    needed[part.item] = {slot = anchor, count = #part.slots - (stack and stack[2] or 0)}
+                end
+            end
+            if stage == 0 and next(needed) then
+                local items, first = chest.list(), nil
+                for i = 1, chest.size() do if items[i] then first = items[i]; break end end
+                if not first or first.nbt or first.count > 64 then self.pause("Missing or protected component stack"); return end
+                local need = needed[first.name]
+                local slot, amount = need and need.slot or 16, math.min(first.count, need and need.count or 64)
+                if not need then
+                    while slot > 0 and (slots[slot] or anchors[slot]) do slot = slot - 1 end
+                    if slot == 0 then self.pause("Components beyond staging capacity; return supplies"); return end
+                end
+                local expected = copy(slots)
+                expected[slot] = {first.name, amount + (slots[slot] and slots[slot][2] or 0), ""}
+                perform(slot, "Retrieved " .. first.name, 0, expected, function() return turtle.suck(amount) end)
+                return
+            end
+            for i, stack in ipairs(slots) do
+                if stack and not anchors[i] then
+                    if stage == 0 then deposit(i, false); return end
+                    if stack[1] ~= grid[i] or stack[2] ~= 1 or stack[3] ~= "" then
+                        self.pause("Unexpected mixed recipe grid"); return
+                    end
+                end
+            end
+            for _, part in ipairs(recipe.components) do
+                local anchor, empty, missing = part.slots[1], nil, 0
+                for _, i in ipairs(part.slots) do
+                    if not slots[i] then empty, missing = i, missing + 1 end
+                end
+                if not slots[anchor] or slots[anchor][2] ~= missing + 1 then
+                    self.pause("Component count mismatch"); return
+                end
+                if empty then
+                    local expected = copy(slots)
+                    expected[anchor][2], expected[empty] = missing, {part.item, 1, ""}
+                    perform(anchor, "Arranging " .. part.item, 1, expected, function() return turtle.transferTo(empty, 1) end)
+                    return
+                end
+            end
+            local expected = {}
+            for i = 1, 16 do expected[i] = false end
+            expected[1] = {recipe[1].output, recipe[1].count, ""}
+            perform(1, "Crafted " .. recipe[1].output, 2, expected, function() return turtle.craft(1) end)
+            return
         end
         if stage == 0 then
             local have = slots[1] and slots[1][2] or 0
