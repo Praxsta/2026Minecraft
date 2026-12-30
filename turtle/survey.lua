@@ -207,6 +207,8 @@ local function valid_cargo(v)
     for _, name in ipairs(ports[v.port].items) do if v.item == "minecraft:" .. name then return true end end
     return not v.pickup and v.item == "regions_unexplored:blackwood_log"
 end
+local samples = {["minecraft:sand"]=true, ["minecraft:tuff"]=true, ["minecraft:andesite"]=true,
+    ["minecraft:moss_block"]=true, ["minecraft:blue_orchid"]=true}
 local function demolition_valid(d)
     if type(d) == "table" and d.delivery ~= nil then
         local v = d.delivery
@@ -217,6 +219,7 @@ local function demolition_valid(d)
     if type(d) ~= "table" or not int(d.count, 1, 16384) or not uuid(d.survey_id) or
         type(d.digest) ~= "string" or #d.digest ~= 64 or not d.digest:match("^[a-f0-9]+$") or
         type(d.reserved_slots) ~= "table" or #d.reserved_slots > 8 or
+        (d.harvest ~= nil and (not samples[d.harvest] or d.count > 64 or d.building or d.recipe)) or
         (d.recipe ~= nil and (not recipes[d.recipe] or d.building or #d.reserved_slots > 0 or d.count > 128)) or
         (d.building ~= nil and (d.building ~= true or #d.reserved_slots ~= 0)) then return false end
     local last = 0
@@ -275,6 +278,7 @@ local function same_parameters(a, b)
     return parameters(a) and parameters(b) and a.radius == b.radius and
         ((not a.demolition and not b.demolition) or (a.demolition and b.demolition and
             a.demolition.building == b.demolition.building and a.demolition.recipe == b.demolition.recipe and
+            a.demolition.harvest == b.demolition.harvest and
             ((not a.demolition.delivery and not b.demolition.delivery) or
                 (a.demolition.delivery and b.demolition.delivery and a.demolition.delivery.item == b.demolition.delivery.item and
                 a.demolition.delivery.quantity == b.demolition.delivery.quantity and
@@ -1614,6 +1618,9 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             end
             return
         end
+        if d.harvest and (not found or not block or block.name ~= d.harvest or target.state ~= d.harvest) then
+            self.pause("Sample changed or missing at " .. at); return
+        end
         if confirmed_air(found, block) then
             -- A read-only clearance still consumes one leased step per target.
             local lease = runner.take(remote, m.steps)
@@ -1623,7 +1630,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             flush()
             return
         end
-        if not found or not block or not block.name or not (block.name:match("_log$") or
+        if not found or not block or not block.name or not (d.harvest or block.name:match("_log$") or
             block.name:match("_leaves$") or block.name:match("_branch$")) or
             (block.state and (block.state.waterlogged == true or block.state.waterlogged == "true")) or
             (deps.peripheral and deps.peripheral.isPresent and deps.peripheral.isPresent("bottom")) or
