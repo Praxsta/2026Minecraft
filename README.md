@@ -165,7 +165,8 @@ Protection errors and uncertain outcomes are never counted as ordinary misses.
 Builders retain the chunk controller and diamond pickaxe, unload at the
 verified home inventory, and load just the next material. Chest extraction
 is ordered: up to 16 stacks can be staged, with extras returned before
-departure. Supply shortages pause at home until explicit Resume. Cancellation
+departure. Where available, a verified internal slot transfer brings deeper
+stacks forward. Supply shortages pause at home until explicit Resume. Cancellation
 returns supplies but does not remove built blocks. Retained updates require
 an unloaded, verified paused home and a building-compatible release.
 

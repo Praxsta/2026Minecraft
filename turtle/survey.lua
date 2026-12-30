@@ -93,6 +93,8 @@ placements["minecraft:blue_orchid"] = {item = "minecraft:blue_orchid", floor = t
 placements["minecraft:flowering_azalea_leaves[distance=7,persistent=true,waterlogged=false]"] =
     {item = "minecraft:flowering_azalea_leaves"}
 for i, face in ipairs(names) do
+    placements["minecraft:chest[facing=" .. face .. ",type=single,waterlogged=false]"] =
+        {item = "minecraft:chest", heading = names[(i + 1) % 4 + 1]}
     placements["minecraft:wall_torch[facing=" .. face .. "]"] =
         {item = "minecraft:torch", suffix = "", heading = names[(i + 1) % 4 + 1]}
 end
@@ -461,10 +463,20 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         for i = 1, 16 do if turtle.getItemCount(i) > 0 then m.unloaded = false end end
         m.event, m.detail = "", intent.description
     end
+    local function staged_slot(intent, moved)
+        local chest = deps.peripheral.wrap("bottom")
+        if not chest or not chest.list then return false end
+        local slots = chest.list()
+        local item = slots[moved and 1 or intent.source]
+        return not slots[moved and intent.source or 1] and item and item.name == intent.item and
+            item.count == intent.count and not item.nbt
+    end
     function self.intent_valid(intent)
         local d = m and m.parameters.demolition
         if not (m and type(intent) == "table" and intent.module == "survey" and intent.id == m.id and
             ({forward = true, up = true, down = true, turnLeft = true, turnRight = true, scan = not m.parameters.demolition,
+                stageSlot = d and d.building and same_home(s.location, m.home) and int(intent.source, 2, 4096) and
+                    int(intent.count, 1, 64) and type(intent.item) == "string",
                 station = d and d.recipe and same_home(s.location, m.home) and intent.route_after == "" and
                     type(intent.initial) == "table" and type(intent.expected) == "table" and
                     int(intent.next_stage, 0, #recipes[d.recipe] + 1) and type(intent.description) == "string",
@@ -498,6 +510,14 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 return false, "Interrupted survey action does not match the retained journal"
             end
             if m.parameters.demolition then m.unloaded = false end
+            if intent.action == "stageSlot" then
+                if not same_home(value, m.home) or not (staged_slot(intent, true) or staged_slot(intent, false)) then
+                    return false, "Reconcile the recorded chest slots at home"
+                end
+                s.location, s.intent = copy(value), nil
+                phase("paused", "", "Verified staging slots; explicit Resume required", true)
+                return true
+            end
             if intent.action == "station" then
                 if not same_home(value, m.home) then return false, "Verify the original crafting station" end
                 if slots_match(intent.expected) then
@@ -507,7 +527,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                     return false, "Interrupted workbench inventory differs from both checkpoints"
                 end
                 s.location, s.intent = copy(value), nil
-                flush(true)
+                phase("paused", "", "Verified workbench slots; explicit Resume required", true)
                 return true
             end
             if intent.action == "scan" then
@@ -714,6 +734,16 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             s.location.confidence = "uncertain"
             self.pause("Survey action outcome uncertain: " .. tostring(result), true)
             error("Survey action outcome uncertain; retained intent", 0)
+        end
+        if name == "stageSlot" then
+            if result == s.intent.count and staged_slot(s.intent, true) then
+                m.steps, m.execution_lease_id, s.intent = m.steps + 1, lease, nil
+                phase("running", "", "Moved required stack to front of home inventory")
+            elseif result == 0 and staged_slot(s.intent, false) then
+                s.intent = nil
+                self.pause("Inventory refused internal transfer; move required stack to front")
+            else self.pause("Inventory staging uncertain; reconcile chest slots", true) end
+            return
         end
         if name == "station" then
             if result and slots_match(s.intent.expected) then
@@ -1053,10 +1083,17 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 local stack = stacks[slot]
                 if stack then
                     first = first or stack
-                    if stack.name == required and not stack.nbt then available = true; break end
+                    if stack.name == required and not stack.nbt then available = slot; break end
                 end
             end
             if not available then self.pause("Missing at home: " .. required); return end
+            if available > 16 and not stacks[1] and chest.pushItems and stacks[available].count <= 64 then
+                local count = stacks[available].count
+                action("stageSlot", copy(s.location), "", function()
+                    return chest.pushItems("bottom", available, count, 1)
+                end, {source = available, count = count, item = required})
+                return
+            end
             -- suckDown cannot address a chest slot. Stage at most the turtle's free slots.
             if not empty then self.pause("Cannot reach " .. required .. " in first 16 stacks; return supplies"); return end
             if not turtle.select(empty) then self.pause("Cannot select material slot"); return end
