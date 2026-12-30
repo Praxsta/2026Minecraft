@@ -202,6 +202,8 @@ for _, wood in ipairs({"dark_oak", "spruce", "stone_brick"}) do
     end
 end
 local cargo = {}
+local building_cargo = {}
+for _, method in pairs(placements) do building_cargo[method.item] = true end
 for _, name in ipairs({"dark_oak_log", "spruce_log", "coal", "raw_iron", "raw_copper", "sand", "clay_ball"}) do
     cargo["minecraft:" .. name] = true
 end
@@ -221,7 +223,7 @@ local function valid_cargo(v)
     end
     if not point(v.target) or not placements[v.target.state] then return false end
     local item = placements[v.target.state].item
-    if not v.port then return item == "minecraft:chest" and (cubes[v.item] or cargo[v.item]) end
+    if not v.port then return item == "minecraft:chest" and (building_cargo[v.item] or cargo[v.item]) end
     if item ~= "minecraft:furnace" or not ports[v.port] or not int(v.quantity, 1, 64) or
         (v.port == "output") ~= (v.pickup == true) then return false end
     for _, name in ipairs(ports[v.port].items) do if v.item == "minecraft:" .. name then return true end end
