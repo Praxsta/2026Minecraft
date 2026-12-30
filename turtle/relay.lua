@@ -221,6 +221,7 @@ local function snapshot()
                 report.smart_pathing_protocol = 1
                 report.approach_protocol = 1
                 report.demolition_protocol = 1
+                report.building_protocol = 1
             end
         end
     end

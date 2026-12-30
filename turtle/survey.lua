@@ -1,4 +1,4 @@
--- Survey and separately approved demolition share a single physical journal and leased executor.
+-- Survey, demolition and building share a single physical journal and leased executor.
 local M = {}
 local vectors = {N = {0, 0, -1}, E = {1, 0, 0}, S = {0, 0, 1},
     W = {-1, 0, 0}, U = {0, 1, 0}, D = {0, -1, 0}}
@@ -69,10 +69,74 @@ local function valid_plan(plan, bounds)
     end
     return count == #plan.points
 end
+local cubes = {}
+for name in ([[
+stone cobblestone stone_bricks mossy_stone_bricks cracked_stone_bricks
+bricks glass tuff tuff_bricks andesite polished_andesite granite polished_granite diorite polished_diorite
+deepslate_bricks cobbled_deepslate dirt moss_block obsidian oxidized_cut_copper oxidized_chiseled_copper
+oak_planks spruce_planks birch_planks jungle_planks acacia_planks dark_oak_planks cherry_planks
+mangrove_planks bamboo_planks crimson_planks warped_planks
+]]):gmatch("%S+") do cubes["minecraft:" .. name] = true end
+
+local placements = {}
+for state in pairs(cubes) do placements[state] = {item = state, solid = true} end
+for _, wood in ipairs({"oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "cherry", "mangrove"}) do
+    for _, prefix in ipairs({"", "stripped_"}) do
+        local item = "minecraft:" .. prefix .. wood .. "_log"
+        placements[item .. "[axis=y]"] = {item = item, solid = true}
+    end
+end
+placements["minecraft:chain[axis=y,waterlogged=false]"] = {item = "minecraft:chain"}
+placements["minecraft:lantern[hanging=false,waterlogged=false]"] = {item = "minecraft:lantern", floor = true}
+placements["minecraft:lantern[hanging=true,waterlogged=false]"] = {item = "minecraft:lantern", suffix = "Up"}
+placements["minecraft:blue_orchid"] = {item = "minecraft:blue_orchid", floor = true}
+placements["minecraft:flowering_azalea_leaves[distance=7,persistent=true,waterlogged=false]"] =
+    {item = "minecraft:flowering_azalea_leaves"}
+for i, face in ipairs(names) do
+    placements["minecraft:wall_torch[facing=" .. face .. "]"] =
+        {item = "minecraft:torch", suffix = "", heading = names[(i + 1) % 4 + 1]}
+end
+for mask = 0, 15 do
+    local faces, count, attachment = {}, 0, nil
+    for i, face in ipairs({"east", "north", "south", "west"}) do
+        local connected = math.floor(mask / 2 ^ (i - 1)) % 2 == 1
+        if connected then attachment, count = face, count + 1 end
+        faces[i] = face .. "=" .. tostring(connected)
+    end
+    for _, item in ipairs({"minecraft:dark_oak_fence", "minecraft:glass_pane"}) do
+        placements[item .. "[" .. table.concat(faces, ",", 1, 3) .. ",waterlogged=false," .. faces[4] .. "]"] =
+            {item = item, connected = true}
+    end
+    if count == 1 then
+        placements["minecraft:vine[" .. table.concat(faces, ",", 1, 3) .. ",up=false," .. faces[4] .. "]"] =
+            {item = "minecraft:vine", suffix = "", heading = attachment}
+    end
+end
+for _, material in ipairs({"stone_brick", "dark_oak", "spruce", "oak", "oxidized_cut_copper"}) do
+    local slab, stair = "minecraft:" .. material .. "_slab", "minecraft:" .. material .. "_stairs"
+    placements[slab .. "[type=bottom,waterlogged=false]"] = {item = slab, floor = true}
+    placements[slab .. "[type=top,waterlogged=false]"] = {item = slab, top = true}
+    for _, heading in ipairs(names) do
+        placements[stair .. "[facing=" .. heading .. ",half=bottom,shape=straight,waterlogged=false]"] =
+            {item = stair, floor = true, heading = heading}
+        placements[stair .. "[facing=" .. heading .. ",half=top,shape=straight,waterlogged=false]"] =
+            {item = stair, top = true, heading = heading}
+    end
+end
+
+local function stance(target, method)
+    local p = {x = target.x, y = target.y, z = target.z}
+    if method.suffix == "" then
+        local v = vectors[method.heading:sub(1, 1):upper()]
+        p.x, p.z = p.x - v[1], p.z - v[3]
+    else p.y = p.y + (method.suffix == "Up" and -1 or 1) end
+    return p
+end
 local function demolition_valid(d)
     if type(d) ~= "table" or not int(d.count, 1, 16384) or not uuid(d.survey_id) or
         type(d.digest) ~= "string" or #d.digest ~= 64 or not d.digest:match("^[a-f0-9]+$") or
-        type(d.reserved_slots) ~= "table" or #d.reserved_slots > 8 then return false end
+        type(d.reserved_slots) ~= "table" or #d.reserved_slots > 8 or
+        (d.building ~= nil and (d.building ~= true or #d.reserved_slots ~= 0)) then return false end
     local last = 0
     for _, slot in ipairs(d.reserved_slots) do
         if not int(slot, last + 1, 16) then return false end
@@ -128,6 +192,7 @@ end
 local function same_parameters(a, b)
     return parameters(a) and parameters(b) and a.radius == b.radius and
         ((not a.demolition and not b.demolition) or (a.demolition and b.demolition and
+            a.demolition.building == b.demolition.building and
             a.demolition.digest == b.demolition.digest and a.demolition.count == b.demolition.count and
             a.demolition.survey_id == b.demolition.survey_id and
             same_slots(a.demolition.reserved_slots, b.demolition.reserved_slots))) and
@@ -211,13 +276,15 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
     local self, m, remote = {}, s.survey, nil
     local detour, detour_attempts = nil, 0
     local home_request, shortcut, shortcut_blocked
+    local checked_floor
     local runner, turtle = deps.execution, deps.turtle
     local function invalid() error("Invalid survey journal; inspect relay-navigation.json", 0) end
-    local function route_end(home, route)
+    local function route_end(home, route, avoid)
         local p = copy(home.position)
         for c in route:gmatch(".") do
             local v = vectors[c]; p.x, p.y, p.z = p.x + v[1], p.y + v[2], p.z + v[3]
             if not permitted(p, m.parameters, home.position) then invalid() end
+            if avoid and equal(p, avoid) then return nil end
         end
         return p
     end
@@ -233,7 +300,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             not int(m.cursor, 0, m.parameters.demolition and m.parameters.demolition.count or #viewpoints(m)) or
             (m.parameters.demolition and (m.payload or m.navigation or m.coverage_plan or
                 not int(m.delivered, 0, 1000000000) or type(m.unloaded) ~= "boolean" or
-                type(m.prepared) ~= "boolean" or type(m.unloading) ~= "boolean")) or
+                type(m.prepared) ~= "boolean" or type(m.unloading) ~= "boolean" or
+                (m.loading ~= nil and (not m.parameters.demolition.building or m.loading ~= true or m.route ~= "")))) or
             type(m.route) ~= "string" or
             #m.route > 16384 or m.route:find("[^NESWUD]") or
             type(m.cancel_requested) ~= "boolean" or type(m.last_scan_ms) ~= "number" then invalid() end
@@ -291,6 +359,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         if not defer_save then save() end
     end
     local function phase(state, event, detail, defer_save)
+        checked_floor = nil
         if state ~= "returning" then home_request, shortcut, shortcut_blocked = nil, nil, nil end
         m.state, m.event, m.detail = state, event, string.sub(detail or "", 1, 256)
         flush(defer_save)
@@ -325,10 +394,37 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             ((not source and t.count == moved) or (source and source.name == t.item and
                 source.nbt == t.nbt and source.count == t.count - moved))
     end
+    local function matches_build(block, expected)
+        local actual, method = canonical(block), placements[expected]
+        if actual == expected then return true end
+        -- These properties are recomputed by Minecraft as neighbours change.
+        if method.connected then return block.name == method.item and placements[actual] ~= nil end
+        if expected:find("_stairs%[") then
+            return actual:gsub("shape=[a-z_]+", "shape=straight") == expected
+        end
+        if method.item == "minecraft:flowering_azalea_leaves" then
+            return actual:gsub("distance=[1-7]", "distance=7") == expected
+        end
+        return false
+    end
+    local function valid_placement(intent)
+        local target = intent.target
+        local method = target and placements[target.state]
+        return method and m.parameters.demolition and m.parameters.demolition.building and
+            inside(target, m.parameters.bounds) and int(intent.slot, 1, 16) and int(intent.count, 1, 64) and
+            intent.action == "place" .. (method.suffix or "Down") and equal(s.location.position, stance(target, method)) and
+            (not method.heading or method.heading == s.location.heading)
+    end
     function self.intent_valid(intent)
+        local d = m and m.parameters.demolition
         if not (m and type(intent) == "table" and intent.module == "survey" and intent.id == m.id and
             ({forward = true, up = true, down = true, turnLeft = true, turnRight = true, scan = not m.parameters.demolition,
-                digDown = m.parameters.demolition and intent.target and inside(intent.target, m.parameters.bounds),
+                digDown = d and not d.building and intent.target and inside(intent.target, m.parameters.bounds),
+                placeDown = intent.action == "placeDown" and valid_placement(intent),
+                placeUp = intent.action == "placeUp" and valid_placement(intent),
+                place = intent.action == "place" and valid_placement(intent),
+                suckDown = d and d.building and int(intent.slot, 1, 16) and same_home(s.location, m.home) and
+                    type(intent.item) == "string" and int(intent.count, 1, 64),
                 transferTo = intent.action == "transferTo" and transfer_valid(intent),
                 dropDown = m.parameters.demolition and int(intent.slot, 1, 16) and int(intent.count, 1, 64)})[intent.action] and
             location(intent.before) and location(intent.after) and
@@ -386,9 +482,22 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 phase("paused", "", "Read-only scan attempt abandoned at verified origin; explicit Resume or Cancel required", true)
                 return true
             end
-            if intent.action == "digDown" or intent.action == "dropDown" or intent.action == "transferTo" then
+            if intent.action == "digDown" or intent.action == "dropDown" or intent.action == "transferTo" or
+                intent.action:match("^place") or intent.action == "suckDown" then
                 if not same_home(value, intent.before) then return false, "Verify the exact demolition action position" end
-                if intent.action == "transferTo" then
+                if intent.action:match("^place") then
+                    local found, block = turtle["inspect" .. intent.action:sub(6)]()
+                    local remaining = turtle.getItemCount(intent.slot)
+                    if not ((found and matches_build(block, intent.target.state) and remaining == intent.count - 1) or
+                        (found == false and block == "No block to inspect" and remaining == intent.count)) then
+                        return false, "Reconcile interrupted placement and material slot before recovery"
+                    end
+                elseif intent.action == "suckDown" then
+                    local item = turtle.getItemDetail(intent.slot)
+                    if item and (item.name ~= intent.item or item.nbt ~= intent.nbt or not int(item.count, 1, intent.count)) then
+                        return false, "Reconcile interrupted material withdrawal before recovery"
+                    end
+                elseif intent.action == "transferTo" then
                     if not transfer_matches(intent, 0) and not transfer_matches(intent, intent.amount) then
                         return false, "Reconcile interrupted inventory stacks before recovery"
                     end
@@ -433,6 +542,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             return_remaining = m.state == "returning" and remaining or nil,
             demolition = m.parameters.demolition and m.parameters.demolition.digest,
             delivered = m.delivered, unloaded = m.unloaded,
+            placement = copy(m.placement),
             plan_revision = m.plan_protocol == 1 and (m.coverage_plan and m.coverage_plan.revision or 0) or nil,
             navigation_index = m.navigation and m.navigation.scanning and m.navigation.index or nil,
             navigation_blocked = copy(m.navigation and m.navigation.blocked or m.obstruction),
@@ -473,7 +583,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
     function self.update_checkpoint(control)
         if self.update_ready(control) then
             return {module = "survey", id = m.id, revision = m.revision, location = copy(s.location),
-                demolition = m.parameters.demolition and true or nil}
+                demolition = m.parameters.demolition and true or nil,
+                building = m.parameters.demolition and m.parameters.demolition.building}
         end
     end
     local function safe()
@@ -489,13 +600,35 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         if not inside(s.location.position, m.parameters.travel_bounds) then self.pause("Outside approved travel bounds", true); return end
         return true
     end
-    local function confirmed_air(found, reason)
+    local function confirmed_air(found, reason, side)
         return found == false and reason == "No block to inspect" and
-            not (deps.peripheral and deps.peripheral.isPresent and deps.peripheral.isPresent("bottom"))
+            not (deps.peripheral and deps.peripheral.isPresent and deps.peripheral.isPresent(side or "bottom"))
     end
     local function cleared(detail)
-        m.cursor, m.event, m.detail = m.cursor + 1, "", detail
+        if remote.retry_index ~= nil then
+            m.placement = {index = remote.retry_index, step = m.steps, result = "fixed", reason = ""}
+            if m.open_targets then m.open_targets[tostring(remote.retry_index)] = nil end
+            checked_floor = nil
+            runner.stop()
+        else m.cursor = m.cursor + 1 end
+        m.event, m.detail, m.streak = "", detail, nil
         detour_attempts = 0
+    end
+    local function missed(reason)
+        m.placement = {index = remote.retry_index or m.cursor, step = m.steps, result = "miss",
+            reason = string.sub(reason, 1, 80)}
+        if not remote.retry_index then
+            m.open_targets = m.open_targets or {}
+            m.open_targets[tostring(m.cursor)] = copy(s.intent.target)
+            m.cursor = m.cursor + 1
+        end
+        m.streak = (m.streak or 0) + 1
+        checked_floor = nil
+        m.detail = "Placement missed: " .. m.placement.reason
+        if m.streak >= 3 then
+            m.state, m.event, m.detail = "paused", "blocked", "Three consecutive misses. " .. m.detail
+        end
+        runner.stop()
     end
     local function action(name, after, route, execute, evidence)
         if m.steps >= 1000000 then self.pause("Survey total action budget exhausted"); return end
@@ -525,7 +658,28 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         end
         m.steps, m.execution_lease_id = m.steps + 1, lease
         if m.parameters.demolition then m.unloaded = false end
-        if name == "digDown" and (result or (result == false and detail == "Nothing to dig here")) then
+        if name:match("^place") then
+            local found, block = turtle["inspect" .. name:sub(6)]()
+            if result and found and matches_build(block, s.intent.target.state) and
+                turtle.getItemCount(s.intent.slot) == s.intent.count - 1 then
+                cleared("Verified placement")
+            elseif result == false and detail == "Cannot place block here" and
+                confirmed_air(found, block, name == "place" and "front" or name == "placeUp" and "top" or "bottom") and
+                turtle.getItemCount(s.intent.slot) == s.intent.count then
+                missed(detail)
+            else
+                m.state, m.event, m.detail = "paused", "blocked", "Placement not confirmed: " .. s.intent.target.state
+                runner.stop()
+            end
+        elseif name == "suckDown" and result then
+            local item = turtle.getItemDetail(s.intent.slot)
+            if not item or item.name ~= s.intent.item or item.nbt ~= s.intent.nbt or not int(item.count, 1, s.intent.count) then
+                m.state, m.event, m.detail = "paused", "blocked", "Cannot verify material withdrawal"
+            else
+                m.event, m.detail = "", "Withdrew " .. item.count .. " " .. item.name
+            end
+            runner.stop()
+        elseif name == "digDown" and (result or (result == false and detail == "Nothing to dig here")) then
             if confirmed_air(turtle.inspectDown()) then
                 cleared(result and "Verified removal" or "Target already clear")
             else
@@ -579,7 +733,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         action(name, after, m.route, turtle[name])
         return true
     end
-    local function move(direction, returning, climb_if_blocked)
+    local function move(direction, returning, climb_if_blocked, checking_floor)
         if facing[direction] and turn(facing[direction]) then return end
         local suffix = direction == "U" and "Up" or direction == "D" and "Down" or ""
         local name = suffix == "" and "forward" or suffix:lower()
@@ -588,7 +742,10 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         p.x, p.y, p.z = p.x + v[1], p.y + v[2], p.z + v[3]
         if not inside(p, m.parameters.travel_bounds) then self.pause("Movement exceeds approved travel bounds"); return end
         local found, block
-        if permitted(p, m.parameters, m.home.position) then
+        local page = remote.work_page
+        local target = m.parameters.demolition and m.parameters.demolition.building and m.state ~= "returning" and
+            page and page.targets[(remote.retry_index or m.cursor) - page.offset + 1]
+        if permitted(p, m.parameters, m.home.position) and (checking_floor or not equal(p, target)) then
             found, block = turtle["inspect" .. suffix]()
         else
             -- Use the same bounded reroute as a physical obstruction, without entering a reserved cell.
@@ -804,17 +961,54 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         end
         return true
     end
-    local function demolish(control)
+    local function supply(required, items, empty, fingerprints)
+        local chest = storage()
+        if not chest then return end
+        local keep, extra
+        for _, item in ipairs(items) do
+            if not keep and item.item == required and not fingerprints[item.slot] then keep = item.slot
+            else extra = item end
+        end
+        if not keep then
+            local stacks, available, first = chest.list(), false, nil
+            for slot = 1, chest.size() do
+                local stack = stacks[slot]
+                if stack then
+                    first = first or stack
+                    if stack.name == required and not stack.nbt then available = true; break end
+                end
+            end
+            if not available then self.pause("Missing at home: " .. required); return end
+            -- suckDown cannot address a chest slot. Stage at most the turtle's free slots.
+            if not empty then self.pause("Cannot reach " .. required .. " in first 16 stacks; return supplies"); return end
+            if not turtle.select(empty) then self.pause("Cannot select material slot"); return end
+            local count = math.min(64, first.count)
+            action("suckDown", copy(s.location), "", function() return turtle.suckDown(count) end,
+                {slot = empty, item = first.name, nbt = first.nbt, count = count})
+        elseif extra then
+            if not turtle.select(extra.slot) then self.pause("Cannot return staged supplies"); return end
+            action("dropDown", copy(s.location), "", turtle.dropDown,
+                {slot = extra.slot, count = extra.count, item = extra.item})
+        else
+            m.loading = nil
+            phase("running", "", "Loaded " .. required)
+        end
+    end
+    local function site_work(control)
         local d, p = m.parameters.demolition, s.location.position
         if control.scan_count ~= d.count or control.coverage_plan then self.pause("Demolition plan mismatch"); return end
         local first, empty, free, items, reserved, fingerprints = inventory()
-        local returning = control.command == "return" or m.cancel_requested or m.cursor == d.count
+        local pending = control.outstanding or 0
+        local returning = control.command == "return" or m.cancel_requested or
+            (m.cursor == d.count or pending >= 48 or m.repair_home) and not control.retry_index
         if m.state == "paused" then
             detour, m.obstruction, detour_attempts = nil, nil, 0
-            if same_home(s.location, m.home) then m.prepared = false end
-            phase("running", "", "Demolition resumed explicitly"); return
+            m.streak = nil
+            if control.retry_index then m.repair_home = nil end
+            if same_home(s.location, m.home) then m.prepared, m.loading = false, nil end
+            phase("running", "", "Work resumed explicitly"); return
         end
-        if not returning and not m.unloading and m.prepared and control.command == "work" then
+        if not d.building and not returning and not m.unloading and m.prepared and control.command == "work" then
             if #m.route < 15000 and m.steps + 3 * #m.route + 64 < 1000000 then
                 local source, destination, amount = next_stack(turtle, items, reserved, fingerprints)
                 if source then
@@ -855,43 +1049,124 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             end
             m.unloaded = true
             if returning then
+                if not m.cancel_requested and pending > 0 then
+                    self.pause("At home: " .. pending .. " missed placements. Retry from Building."); return
+                end
                 phase(m.cancel_requested and "cancelled" or (m.cursor == d.count and "completed" or "paused"),
                     "arrived", "At home, unloaded and facing restored")
                 runner.stop(); return
             end
             local items, available = chest.list(), false
             for slot = 1, chest.size() do if not items[slot] then available = true; break end end
-            if not available then self.pause("Home inventory full; make space before departure"); return end
+            if not available and not d.building then self.pause("Home inventory full; make space before departure"); return end
             m.prepared, m.unloading = true, false
-            phase("running", "", "Home inventory verified; starting next demolition pass")
+            m.loading = d.building
+            phase("running", "", "Home inventory verified")
             runner.stop(); return
         end
         if control.command ~= "work" then self.pause("Missing demolition work authorization"); return end
         local page = control.work_page
         if not page or not int(page.offset, 0, d.count - 1) or type(page.targets) ~= "table" or
             #page.targets > 64 or page.offset > m.cursor then self.pause("Invalid demolition work page"); return end
-        local target = page.targets[m.cursor - page.offset + 1]
+        local target = page.targets[(control.retry_index or m.cursor) - page.offset + 1]
         if not target and m.cursor > control.completed_scans then runner.stop(); return end
         if not inside(target, m.parameters.bounds) or type(target.state) ~= "string" or
             (target.x == m.home.position.x and target.z == m.home.position.z and
             (target.y == m.home.position.y or target.y == m.home.position.y - 1)) then
             self.pause("Invalid or protected demolition position"); return
         end
-        if m.steps + 3 * #m.route + 64 >= 1000000 then self.pause("Return home; demolition action budget low"); return end
-        if reroute({x = target.x, y = target.y + 1, z = target.z}) then return end
-        if approach(target) then return end
-        if p.x ~= target.x or p.z ~= target.z then
+        if m.steps + 3 * #m.route + 64 >= 1000000 then self.pause("Return home; action budget low"); return end
+        local material, method
+        local goal = {x = target.x, y = target.y + 1, z = target.z}
+        if d.building then
+            method = placements[target.state]
+            if not method then self.pause("Unsupported placement; review build"); return end
+            goal = stance(target, method)
+            if not permitted(goal, m.parameters, m.home.position) then self.pause("Placement stance outside lane"); return end
+            if not control.retry_index and pending > 0 then
+                for _, missed_target in pairs(m.open_targets or {}) do
+                    local access = stance(missed_target, placements[missed_target.state])
+                    if equal(target, access) or (target.x == missed_target.x and target.z == missed_target.z and
+                        target.y > missed_target.y) or (method.suffix == "" and
+                        equal(missed_target, {x = 2 * target.x - goal.x, y = target.y, z = 2 * target.z - goal.z})) then
+                        m.repair_home = true
+                        begin_return("Repair needed before closing access"); return
+                    end
+                end
+            end
+            if m.loading then
+                if not same_home(s.location, m.home) or #m.route > 0 then self.pause("Loading requires verified home"); return end
+                supply(method.item, items, empty, fingerprints); return
+            end
+            for _, item in ipairs(items) do
+                if item.item == method.item and not fingerprints[item.slot] then material = item; break end
+            end
+            if (method.floor or method.top) and equal(p, target) then
+                local found, block = turtle.inspectDown()
+                local support = found and placements[canonical(block)]
+                local supported = support and (support.solid or support.item:find("_stairs$") or
+                    method.item == "minecraft:lantern" and support.item:find("_fence$"))
+                if method.item == "minecraft:blue_orchid" then
+                    supported = support and (support.item == "minecraft:moss_block" or support.item == "minecraft:dirt")
+                end
+                if method.top and not confirmed_air(found, block) then
+                    self.pause("Top half requires air below"); return
+                elseif method.floor and not supported then
+                    self.pause("Missing solid support below " .. target.x .. "," .. target.y .. "," .. target.z); return
+                end
+                move("U", false)
+                if m.state == "running" and s.location.position.y == target.y + 1 then checked_floor = m.cursor end
+                return
+            end
+            if #m.route >= 15000 or not material and not equal(p, goal) then
+                m.unloading = true
+                begin_return("Restocking " .. method.item); return
+            end
+        end
+        if reroute(goal) then return end
+        if approach(goal) then return end
+        if method and method.suffix == "Up" and p.y >= goal.y and
+            math.abs(p.x - goal.x) + math.abs(p.z - goal.z) == 1 then
+            if p.y > goal.y then move("D", false)
+            elseif p.x ~= goal.x then move(p.x < goal.x and "E" or "W", false)
+            else move(p.z < goal.z and "S" or "N", false) end
+            return
+        end
+        if p.x ~= goal.x or p.z ~= goal.z then
             local ceiling = m.parameters.travel_bounds.max.y
             local box = m.parameters.bounds
             local outside = p.x < box.min.x or p.x > box.max.x or p.z < box.min.z or p.z > box.max.z
-            if p.y <= target.y or (outside and p.y < ceiling) then move("U", false)
-            elseif p.x ~= target.x then move(p.x < target.x and "E" or "W", false, p.y < ceiling)
-            else move(p.z < target.z and "S" or "N", false, p.y < ceiling) end
+            if p.y < goal.y or (outside and p.y < ceiling) then move("U", false)
+            elseif p.x ~= goal.x then move(p.x < goal.x and "E" or "W", false, p.y < ceiling)
+            else move(p.z < goal.z and "S" or "N", false, p.y < ceiling) end
             return
         end
-        if p.y ~= target.y + 1 then move(p.y < target.y + 1 and "U" or "D", false); return end
-        local found, block = turtle.inspectDown()
+        if p.y ~= goal.y then move(p.y < goal.y and "U" or "D", false); return end
+        if method and method.heading and turn(method.heading) then return end
+        local suffix = method and method.suffix or "Down"
+        local found, block = turtle["inspect" .. suffix]()
         local at = target.x .. "," .. target.y .. "," .. target.z
+        if d.building then
+            if found and matches_build(block, target.state) then
+                local lease = runner.take(remote, m.steps)
+                if not lease then return end
+                m.steps, m.execution_lease_id, m.unloaded = m.steps + 1, lease, false
+                cleared("Verified existing placement")
+                flush()
+            elseif not confirmed_air(found, block, suffix == "" and "front" or suffix == "Up" and "top" or "bottom") then
+                self.pause("Build conflict at " .. at .. "; expected air or " .. target.state)
+            elseif not material or not route_end(m.home, m.route, target) then
+                m.unloading = true
+                begin_return("Restocking or refreshing safe approach")
+            -- An unsupported downward click can instead hit the turtle's underside, producing a top half.
+            elseif (method.floor or method.top) and checked_floor ~= m.cursor then move("D", false, false, true)
+            elseif not turtle.select(material.slot) then self.pause("Cannot select " .. method.item)
+            else
+                action("place" .. suffix, copy(s.location), m.route, turtle["place" .. suffix],
+                    {slot = material.slot, count = material.count, target = copy(target)})
+            end
+            return
+        end
         if confirmed_air(found, block) then
             -- A read-only clearance still consumes one leased step per target.
             local lease = runner.take(remote, m.steps)
@@ -975,7 +1250,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             self.pause("Survey coordinator ahead of physical journal", true); return
         end
         -- An in-flight exchange can predate the worker's inspection. Wait for the matching reply.
-        if m.obstruction and control.ack_revision < m.revision and control.command ~= "pause" then
+        if (m.obstruction or m.placement and m.placement.step > control.ack_steps) and
+            control.ack_revision < m.revision and control.command ~= "pause" then
             runner.stop(); return
         end
         if control.ack_revision < m.revision and not runner.accepts(control, m) then return end
@@ -1029,7 +1305,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         end
         if not safe() then return end
         if control.command == "prepare" then return end
-        if m.parameters.demolition then demolish(control); return end
+        if m.parameters.demolition then site_work(control); return end
         if m.navigation and m.navigation.payload then
             if m.state ~= "uploading" then phase("uploading", "scanned", "Navigation observation awaiting acknowledgement") end
             return

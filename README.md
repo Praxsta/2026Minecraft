@@ -130,6 +130,34 @@ A compatible update can
 retain a paused home survey only with no unresolved action, pending scan/upload
 or cancellation. Ordinary reboot and conflicting physical missions remain blocked.
 
+## Managed building
+
+Building uses the survey/site-work journal, movement reservations, execution
+leases and explicit recovery controls. The building flag is immutable.
+Builders place down, forward for wall mounts or up for hanging lanterns.
+They check the resulting state and inventory decrement, allowing Minecraft
+to compute pane/fence arms, stair corners and leaf distance. Existing
+matches advance without placing. Conflicts pause without digging. A target
+on the retained escape path forces a fresh approach before placement.
+Vertical logs and chains use the vertical click axis. Straight bottom stairs
+use the requested turtle heading. Bottom slabs, these stairs and standing
+lanterns require a suitable support: enter the empty cell, inspect below,
+then rise and recheck the target. Top halves instead require air below for
+the fallback click on the turtle's underside.
+
+An ordinary failed placement with unchanged count and confirmed air records
+a miss and stops the lease for acknowledgement. Three consecutive misses
+pause work. The worker keeps missed targets in its journal, returns before
+blocking access or finishing with misses, and waits for explicit CMS retry.
+Protection errors and uncertain outcomes are never counted as ordinary misses.
+
+Builders retain the chunk controller and diamond pickaxe, unload at the
+verified home inventory, and load just the next material. Chest extraction
+is ordered: up to 16 stacks can be staged, with extras returned before
+departure. Supply shortages pause at home until explicit Resume. Cancellation
+returns supplies but does not remove built blocks. Retained updates require
+an unloaded, verified paused home and a building-compatible release.
+
 ## Managed demolition
 
 Demolition requires a separately approved survey-based plan, an equipped diamond
