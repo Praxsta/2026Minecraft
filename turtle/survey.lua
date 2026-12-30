@@ -1178,9 +1178,12 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
     local function supply(required, items, empty, fingerprints)
         local chest = storage()
         if not chest then return end
+        -- A running machine can consume stock between trips. Charge it in one drop.
+        local delivery = m.parameters.demolition.delivery
+        local minimum = delivery and delivery.port and delivery.quantity or 1
         local keep, extra
         for _, item in ipairs(items) do
-            if not keep and item.item == required and not fingerprints[item.slot] then keep = item.slot
+            if not keep and item.item == required and item.count >= minimum and not fingerprints[item.slot] then keep = item.slot
             else extra = item end
         end
         if not keep then
@@ -1189,11 +1192,14 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 local stack = stacks[slot]
                 if stack then
                     first = first or stack
-                    if stack.name == required and not stack.nbt then available = slot; break end
+                    if stack.name == required and stack.count >= minimum and not stack.nbt then available = slot; break end
                     preceding = preceding + 1
                 end
             end
-            if not available then self.pause("Missing at home: " .. required); return end
+            if not available then
+                self.pause(minimum > 1 and ("Need one stack of " .. minimum .. " " .. required) or ("Missing at home: " .. required))
+                return
+            end
             if preceding >= 16 and not stacks[1] and chest.pushItems and stacks[available].count <= 64 then
                 local count = stacks[available].count
                 action("stageSlot", copy(s.location), "", function()
@@ -1491,7 +1497,11 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         if p.y ~= goal.y then move(p.y < goal.y and "U" or "D", false); return end
         if d.delivery then
             if method.heading and d.delivery.port and turn(method.heading) then return end
-            local stock = depot_count(d.delivery)
+            local stock, lit = depot_count(d.delivery)
+            if d.delivery.port and not d.delivery.pickup and
+                (lit or stock ~= 0 or not material or material.count < d.delivery.quantity) then
+                self.pause("Charge requires an idle furnace, empty port and full batch"); return
+            end
             if not stock or stock > d.delivery.quantity then
                 self.pause("Verify destination inventory, item and stock"); return
             end

@@ -183,6 +183,8 @@ dedicated bay. The workbench can craft eight furnaces per 64 cobblestone.
 Furnace jobs use a surveyed machine and a fixed port per mission. Load
 above, fuel from the north and collect below. The worker checks the
 furnace facing, inventory and cargo change rather than trusting a drop.
+Input and fuel require one sufficient supply stack and an idle machine
+with the requested port empty, so burning cannot cause a second top-up.
 
 ## Managed demolition
 
