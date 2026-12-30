@@ -136,6 +136,7 @@ local function stance(target, method)
 end
 local square = {1, 2, 5, 6}
 local recipes = {
+    stage_supply = {},
     chests = {input = "regions_unexplored:blackwood_log", amount = 16,
         {slots = {1}, output = "regions_unexplored:blackwood_planks", count = 64},
         {slots = {1,2,3,5,7,9,10,11}, output = "minecraft:chest", count = 8}},
@@ -1078,16 +1079,17 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             else extra = item end
         end
         if not keep then
-            local stacks, available, first = chest.list(), false, nil
+            local stacks, available, first, preceding = chest.list(), false, nil, 0
             for slot = 1, chest.size() do
                 local stack = stacks[slot]
                 if stack then
                     first = first or stack
                     if stack.name == required and not stack.nbt then available = slot; break end
+                    preceding = preceding + 1
                 end
             end
             if not available then self.pause("Missing at home: " .. required); return end
-            if available > 16 and not stacks[1] and chest.pushItems and stacks[available].count <= 64 then
+            if preceding >= 16 and not stacks[1] and chest.pushItems and stacks[available].count <= 64 then
                 local count = stacks[available].count
                 action("stageSlot", copy(s.location), "", function()
                     return chest.pushItems("bottom", available, count, 1)
@@ -1139,6 +1141,25 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             phase(m.cancel_requested and "cancelled" or (m.cursor == d.count and "completed" or "paused"),
                 "arrived", "Workbench empty; inventory returned")
             runner.stop(); return
+        end
+        if d.recipe == "stage_supply" then
+            local slot = 1
+            while slots[slot] do slot = slot + 1 end
+            if slot > d.count or slot > 16 then
+                self.pause("Holding supply stacks; Return to restore after collection"); return
+            end
+            local items = chest.list()
+            for i = 1, chest.size() do
+                local item = items[i]
+                if item then
+                    if item.nbt or item.count > 64 then self.pause("Protected or oversized stack"); return end
+                    local expected = copy(slots)
+                    expected[slot] = {item.name, item.count, ""}
+                    perform(slot, "Holding " .. item.name, 0, expected, function() return turtle.suck(item.count) end)
+                    return
+                end
+            end
+            self.pause("Supply inventory empty; Return to restore stacks"); return
         end
         if stage == 0 then
             local have = slots[1] and slots[1][2] or 0

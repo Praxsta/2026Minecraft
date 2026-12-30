@@ -170,6 +170,10 @@ stacks forward. Supply shortages pause at home until explicit Resume. Cancellati
 returns supplies but does not remove built blocks. Retained updates require
 an unloaded, verified paused home and a building-compatible release.
 
+For inventories that reject internal moves, the `stage_supply` workbench
+operation holds up to 16 leading plain stacks and pauses. Only let a builder
+collect after the hold is confirmed. Cancel the hold to restore the stacks.
+
 ## Managed demolition
 
 Demolition requires a separately approved survey-based plan, an equipped diamond
