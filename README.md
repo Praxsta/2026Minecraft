@@ -185,6 +185,8 @@ from the east and replenish the first stack from existing stock. It verifies
 the requested empty slot and the leading stack before and after the drop.
 Pickup missions travel empty and withdraw an exact single stack from a
 dedicated bay. The workbench can craft eight furnaces per 64 cobblestone.
+The shaped recipe extension also supports buckets, nuggets, copper blocks,
+clay blocks, flower pots, blackwood planks, and selected stairs and slabs.
 Furnace jobs use a surveyed machine and a fixed port per mission. Load
 above, fuel from the north and collect below. The worker checks the
 furnace facing, inventory and cargo change rather than trusting a drop.

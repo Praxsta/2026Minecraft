@@ -245,6 +245,7 @@ local function snapshot()
                 if type(turtle.craft) == "function" and tools and
                     (tools.left == "minecraft:crafting_table" or tools.right == "minecraft:crafting_table") then
                     report.crafting_protocol = 1
+                    report.shaped_crafting_protocol = 1
                 end
             end
         end

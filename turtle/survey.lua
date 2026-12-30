@@ -139,6 +139,18 @@ local function stance(target, method)
 end
 local square = {1, 2, 5, 6}
 local recipes = {
+    buckets = {input = "minecraft:iron_ingot", amount = 3,
+        {slots = {1,3,6}, output = "minecraft:bucket", count = 1}},
+    flower_pot = {input = "minecraft:brick", amount = 3,
+        {slots = {1,3,6}, output = "minecraft:flower_pot", count = 1}},
+    iron_nuggets = {input = "minecraft:iron_ingot", amount = 1,
+        {slots = {1}, output = "minecraft:iron_nugget", count = 9}},
+    copper_block = {input = "minecraft:copper_ingot", amount = 9,
+        {slots = {1,2,3,5,6,7,9,10,11}, output = "minecraft:copper_block", count = 1}},
+    clay = {input = "minecraft:clay_ball", amount = 20,
+        {slots = square, output = "minecraft:clay", count = 5}},
+    blackwood_planks = {input = "regions_unexplored:blackwood_log", amount = 16,
+        {slots = {1}, output = "regions_unexplored:blackwood_planks", count = 64}},
     furnaces = {input = "minecraft:cobblestone", amount = 64,
         {slots = {1,2,3,5,7,9,10,11}, output = "minecraft:furnace", count = 8}},
     stage_supply = {},
@@ -159,6 +171,16 @@ local recipes = {
     glass_pane = {input = "minecraft:glass", amount = 24,
         {slots = {1,2,3,5,6,7}, output = "minecraft:glass_pane", count = 64}}
 }
+for _, wood in ipairs({"dark_oak", "spruce", "stone_brick"}) do
+    local base = "minecraft:" .. wood
+    local input = wood == "stone_brick" and "minecraft:stone_bricks" or base .. "_planks"
+    recipes[wood .. "_stairs"] = {input = input, amount = 6,
+        {slots = {1,5,6,9,10,11}, output = base .. "_stairs", count = 4}}
+    if wood ~= "spruce" then
+        recipes[wood .. "_slab"] = {input = input, amount = 3,
+            {slots = {1,2,3}, output = base .. "_slab", count = 6}}
+    end
+end
 local cargo = {}
 for _, name in ipairs({"dark_oak_log", "spruce_log", "coal", "raw_iron", "raw_copper", "sand", "clay_ball"}) do
     cargo["minecraft:" .. name] = true
