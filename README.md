@@ -167,6 +167,14 @@ lanterns require a suitable support: enter the empty cell, inspect below,
 then rise and recheck the target. Top halves instead require air below for
 the fallback click on the turtle's underside.
 
+`support_protocol:1` also permits pinned prior-course inspections before
+placement. Checks consume leased actions but no supplies. A missing or
+changed support pauses the mission instead of placing, digging or recording
+a miss. Dependent placements recheck the expected floor. The same contract
+allows four matching spruce or dark oak saplings on a surveyed 2x2 soil bed.
+Growth and harvesting are separate from planting. A paused inspection job
+requires a release supporting that contract.
+
 An ordinary failed placement with unchanged count and confirmed air records
 a miss and stops the lease for acknowledgement. Three consecutive misses
 pause work. The worker keeps missed targets in its journal, returns before
@@ -206,6 +214,16 @@ above the workbench can expose up to 16 networked single vanilla chests.
 With both chests exclusive, one approved transfer moves plain items from
 an exact stack to an empty slot. The journal checks both endpoint slots
 on recovery. Reconcile any partial transfer before resuming.
+`factory_protocol:1` adds up to eight ordered transfers per approved mission.
+Each leased action checks the exact material balance at both named endpoints
+before and after the move. Use exclusive single chests with spare slots and
+plain vanilla items. One endpoint may be a named Advanced Peripherals RS
+Bridge on the same loaded network. The bridge must be online and its material
+exclusive throughout the batch. No automatic retry of uncertain transfers.
+Factory workbenches can also make storage components and fresh ordinary
+computers and turtles. Crafting a turtle does not install software or enrol
+it. A factory delivery may pin other workbench ingredients; this is not a
+dedicated depot receipt. Paused factory work requires a compatible release.
 The shaped recipe extension also supports buckets, nuggets, copper blocks,
 clay blocks, flower pots, blackwood planks, and selected stairs and slabs.
 Mixed recipes collect two inputs separately, return staged extras and verify

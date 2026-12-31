@@ -233,6 +233,8 @@ local function snapshot()
                 report.demolition_protocol = 1
                 report.harvest_protocol = 1
                 report.building_protocol = 1
+                report.support_protocol = 1
+                report.factory_protocol = 1
                 report.delivery_protocol = 1
                 report.building_cargo_protocol = 1
                 report.depot_slice_protocol = 1
@@ -283,19 +285,22 @@ local function snapshot()
                     local connected, names = pcall(modem.getNamesRemote)
                     if not connected then print("Wired network unavailable: " .. tostring(names))
                     else
-                        local chests = {}
+                        local chests, bridges = {}, {}
                         for _, name in ipairs(names) do
                             if name:match("^minecraft:chest_%d+$") and #name <= 26 then chests[#chests + 1] = name end
+                            if name:match("^rs_bridge_%d+$") and #name <= 20 then bridges[#bridges + 1] = name end
                         end
                         table.sort(chests)
+                        table.sort(bridges)
+                        if #bridges > 0 and #bridges <= 4 then report.rs_bridges = bridges end
                         if #chests > 16 then print("Use a dedicated resource network of at most 16 chests")
                         elseif #chests > 0 then report.wired_chests = chests end
                     end
                 end
             end
             local body = textutils.serializeJSON(payload)
-            if report.wired_chests and #body + #config.token + #request.url + 512 > 4096 then
-                report.wired_chests = nil
+            if (report.wired_chests or report.rs_bridges) and #body + #config.token + #request.url + 512 > 4096 then
+                report.wired_chests, report.rs_bridges = nil, nil
                 print("Wired inventory names exceed exchange budget")
                 body = textutils.serializeJSON(payload)
             end

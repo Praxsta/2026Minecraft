@@ -210,9 +210,15 @@ for _, wood in ipairs({"dark_oak", "spruce", "stone_brick"}) do
             {slots = {1,2,3}, output = base .. "_slab", count = 6}}
     end
 end
+local factory
 local cargo = {}
 local building_cargo = {}
 for _, method in pairs(placements) do building_cargo[method.item] = true end
+local soils = {["minecraft:dirt"] = true, ["minecraft:podzol[snowy=false]"] = true,
+    ["minecraft:grass_block[snowy=false]"] = true}
+for _, item in ipairs({"minecraft:spruce_sapling", "minecraft:dark_oak_sapling"}) do
+    placements[item .. "[stage=0]"] = {item = item, floor = true, plant = true}
+end
 for _, name in ipairs({"dark_oak_log", "spruce_log", "coal", "raw_iron", "raw_copper", "sand", "clay_ball"}) do
     cargo["minecraft:" .. name] = true
 end
@@ -225,6 +231,16 @@ local ports = {
         items = {"stone","smooth_stone","glass","copper_ingot","iron_ingot","brick","cracked_stone_bricks","charcoal"}}
 }
 local function valid_cargo(v)
+    if v.bench ~= nil then
+        if type(v.bench) ~= "table" or v.port or v.pickup or not int(v.quantity, 1, 64) then return false end
+        local n = 0
+        for item, count in pairs(v.bench) do
+            if item == v.item or not (cargo[item] or building_cargo[item] or factory.cargo[item]) or
+                not int(count, 1, 64) then return false end
+            n = n + 1
+        end
+        if n == 0 or n > 8 then return false end
+    end
     if v.initial ~= nil and v.port ~= "restock" and
         (v.port or not v.pickup or not int(v.quantity, 1, 64) or not int(v.initial, v.quantity, 1728)) then return false end
     if v.port == "restock" then
@@ -234,7 +250,7 @@ local function valid_cargo(v)
     end
     if not point(v.target) or not placements[v.target.state] then return false end
     local item = placements[v.target.state].item
-    if not v.port then return item == "minecraft:chest" and (building_cargo[v.item] or cargo[v.item]) end
+    if not v.port then return item == "minecraft:chest" and (building_cargo[v.item] or cargo[v.item] or factory.cargo[v.item]) end
     if item ~= "minecraft:furnace" or not ports[v.port] or not int(v.quantity, 1, 64) or
         (v.port == "output") ~= (v.pickup == true) then return false end
     for _, name in ipairs(ports[v.port].items) do if v.item == "minecraft:" .. name then return true end end
@@ -242,7 +258,9 @@ local function valid_cargo(v)
 end
 local samples = {["minecraft:sand"]=true, ["minecraft:tuff"]=true, ["minecraft:andesite"]=true,
     ["minecraft:moss_block"]=true, ["minecraft:blue_orchid"]=true}
-local function valid_wire(v)
+local function valid_wire(v, count)
+    if type(v) == "table" and v.moves then return factory.valid(v.moves, count, int) end
+    if count ~= 1 then return false end
     local function chest(name)
         return type(name) == "string" and #name <= 26 and name:match("^minecraft:chest_%d+$")
     end
@@ -251,7 +269,15 @@ local function valid_wire(v)
         int(v.quantity, 1, v.initial) and type(v.item) == "string" and #v.item <= 128 and
         v.item:match("^[a-z0-9_.%-]+:[a-z0-9_./%-]+$")
 end
+local function same_contents(a, b)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    for k, v in pairs(a) do if not same_contents(v, b[k]) then return false end end
+    for k in pairs(b) do if a[k] == nil then return false end end
+    return true
+end
 local function same_wire(a,b)
+    if a and a.moves or b and b.moves then return same_contents(a, b) end
     return not a and not b or a and b and a.from == b.from and a.to == b.to and
         a.sourceSlot == b.sourceSlot and a.destinationSlot == b.destinationSlot and
         a.initial == b.initial and a.quantity == b.quantity and a.item == b.item
@@ -268,9 +294,13 @@ local function demolition_valid(d)
         type(d.reserved_slots) ~= "table" or #d.reserved_slots > 8 or
         (d.harvest ~= nil and (not samples[d.harvest] or d.count > 64 or d.building or d.recipe)) or
         (d.recipe ~= nil and (not recipes[d.recipe] or d.building or #d.reserved_slots > 0 or d.count > 128)) or
-        (d.recipe == "wired_transfer" and (d.count ~= 1 or not valid_wire(d.wire))) or
+        (d.recipe == "wired_transfer" and not valid_wire(d.wire, d.count)) or
         (d.wire ~= nil and d.recipe ~= "wired_transfer") or
+        (d.inspections ~= nil and (not d.building or d.delivery or not int(d.inspections, 1, d.count))) or
         (d.building ~= nil and (d.building ~= true or #d.reserved_slots ~= 0)) then return false end
+    local needs_factory = factory.recipes[d.recipe] or d.wire and d.wire.moves or
+        d.delivery and (d.delivery.bench or factory.cargo[d.delivery.item])
+    if (d.factory == true) ~= (not not needs_factory) then return false end
     local last = 0
     for _, slot in ipairs(d.reserved_slots) do
         if not int(slot, last + 1, 16) then return false end
@@ -327,6 +357,8 @@ local function same_parameters(a, b)
     return parameters(a) and parameters(b) and a.radius == b.radius and
         ((not a.demolition and not b.demolition) or (a.demolition and b.demolition and
             a.demolition.building == b.demolition.building and a.demolition.recipe == b.demolition.recipe and
+            a.demolition.inspections == b.demolition.inspections and
+            a.demolition.factory == b.demolition.factory and
             same_wire(a.demolition.wire, b.demolition.wire) and
             a.demolition.harvest == b.demolition.harvest and
             ((not a.demolition.delivery and not b.demolition.delivery) or
@@ -336,6 +368,7 @@ local function same_parameters(a, b)
                 a.demolition.delivery.port == b.demolition.delivery.port and
                 a.demolition.delivery.initial == b.demolition.delivery.initial and
                 a.demolition.delivery.vacant == b.demolition.delivery.vacant and
+                same_contents(a.demolition.delivery.bench, b.demolition.delivery.bench) and
                 equal(a.demolition.delivery.target, b.demolition.delivery.target) and
                 a.demolition.delivery.target.state == b.demolition.delivery.target.state)) and
             a.demolition.digest == b.demolition.digest and a.demolition.count == b.demolition.count and
@@ -417,7 +450,9 @@ function M.encode(blocks, encode)
     if type(data) ~= "string" or #data > 131072 then error("Scan exceeds bounded payload limit", 0) end
     return data
 end
-function M.new(s, deps, save, inventory_snapshot, next_stack)
+function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
+    factory = catalogue
+    for name, recipe in pairs(factory.recipes) do recipes[name] = recipe end
     local self, m, remote = {}, s.survey, nil
     local detour, detour_attempts = nil, 0
     local home_request, shortcut, shortcut_blocked
@@ -542,6 +577,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
     local function matches_build(block, expected)
         local actual, method = canonical(block), placements[expected]
         if actual == expected then return true end
+        if not method then return false end
         -- These properties are recomputed by Minecraft as neighbours change.
         if method.connected then return block.name == method.item and placements[actual] ~= nil end
         if expected:find("_stairs%[") then
@@ -556,6 +592,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         local target = intent.target
         local method = target and placements[target.state]
         return method and m.parameters.demolition and m.parameters.demolition.building and
+            not target.inspect and m.cursor >= (m.parameters.demolition.inspections or 0) and
+            (not method.plant or (m.parameters.demolition.inspections == 4 and soils[target.floor])) and
             inside(target, m.parameters.bounds) and int(intent.slot, 1, 16) and int(intent.count, 1, 64) and
             intent.action == "place" .. (method.suffix or "Down") and equal(s.location.position, stance(target, method)) and
             (not method.heading or method.heading == s.location.heading)
@@ -570,6 +608,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
     end
     local function wire_matches(v, moved)
         local modem = deps.peripheral.wrap("top")
+        if v.moves then return factory.matches(modem, v.moves[m.cursor + 1], moved) end
         if not modem or not modem.callRemote or not modem.isPresentRemote or
             not modem.isPresentRemote(v.from) or not modem.isPresentRemote(v.to) then return false end
         local function matches(name, slot, count)
@@ -583,7 +622,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
     local function slots_match(slots)
         local v = m.parameters.demolition.wire
         if v then
-            if type(slots) ~= "table" or (slots.moved ~= 0 and slots.moved ~= v.quantity) then return false end
+            local step = v.moves and v.moves[m.cursor + 1] or v
+            if type(slots) ~= "table" or (slots.moved ~= 0 and slots.moved ~= step.quantity) then return false end
             local ok, matches = pcall(wire_matches, v, slots.moved)
             if not ok then return false end
             return matches
@@ -645,15 +685,19 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         if not found or canonical(block) ~= target.state then return nil end
         local chest = deps.peripheral.wrap("bottom")
         if not chest or not chest.list or not chest.size or chest.size() ~= 27 then return nil end
-        local count, first, stacks = 0, nil, chest.list()
+        local count, first, stacks, other = 0, nil, chest.list(), {}
         for index = 1, 27 do
             local item = stacks[index]
             if item then
-                if item.nbt or item.name ~= v.item then return nil end
-                first = first or item.count
-                count = count + item.count
+                if item.nbt then return nil end
+                if item.name == v.item then
+                    first = first or item.count
+                    count = count + item.count
+                elseif v.bench then other[item.name] = (other[item.name] or 0) + item.count
+                else return nil end
             end
         end
+        if v.bench and not same_contents(other, v.bench) then return nil end
         return count, nil, first
     end
     local function delivered(intent, moved)
@@ -876,6 +920,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         if self.update_ready(control) then
             return {module = "survey", id = m.id, revision = m.revision, location = copy(s.location),
                 demolition = m.parameters.demolition and true or nil,
+                inspections = m.parameters.demolition and m.parameters.demolition.inspections,
+                factory = m.parameters.demolition and m.parameters.demolition.factory,
                 building = m.parameters.demolition and m.parameters.demolition.building}
         end
     end
@@ -1391,7 +1437,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         end
         local slots = workbench_slots()
         if d.wire then
-            local v = d.wire
+            local v = d.wire.moves and d.wire.moves[m.cursor + 1] or d.wire
             for _, item in ipairs(slots) do
                 if item then self.pause("Empty the wired controller before transfer"); return end
             end
@@ -1402,10 +1448,11 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 runner.stop(); return
             end
             if not slots_match({moved = 0}) then
-                self.pause("Check wired chests, exact source stack and empty destination slot"); return
+                self.pause("Check wired endpoints, stock and destination capacity"); return
             end
             action("station", copy(s.location), "", function()
                 local modem = deps.peripheral.wrap("top")
+                if d.wire.moves then return factory.move(modem, v), "Network transfer count mismatch" end
                 local moved = modem.callRemote(v.from, "pushItems", v.to, v.sourceSlot, v.quantity, v.destinationSlot)
                 return moved == v.quantity, "Wired transfer count mismatch"
             end, {initial = {moved = 0}, expected = {moved = v.quantity}, finished = true, next_stage = 0,
@@ -1661,9 +1708,18 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         if m.steps + 3 * #m.route + 64 >= 1000000 then self.pause("Return home; action budget low"); return end
         local material, method
         local goal = {x = target.x, y = target.y + 1, z = target.z}
+        local checking = (control.retry_index or m.cursor) < (d.inspections or 0)
+        if (target.inspect == true) ~= checking or (checking and control.retry_index) then
+            self.pause("Support inspection differs from approved work"); return
+        end
         if d.building then
             method = d.delivery and d.delivery.port and ports[d.delivery.port] or placements[target.state]
+            if checking and soils[target.state] then method = {} end
             if not method then self.pause("Unsupported placement; review build"); return end
+            if (method.plant and (d.inspections ~= 4 or d.count ~= 8 or not soils[target.floor])) or
+                (target.floor and (not d.inspections or not method.floor or checking)) then
+                self.pause("Invalid approved support"); return
+            end
             goal = stance(target, method)
             if not permitted(goal, m.parameters, m.home.position) then self.pause("Placement stance outside lane"); return end
             if not control.retry_index and pending > 0 then
@@ -1683,17 +1739,30 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             end
             if m.loading then
                 if not same_home(s.location, m.home) or #m.route > 0 then self.pause("Loading requires verified home"); return end
+                if checking then
+                    -- Only later placements can require stock. A page of checks can run empty.
+                    required = nil
+                    for item in pairs(page.supplies or {}) do
+                        if not required or item < required then required = item end
+                    end
+                    if not required then
+                        m.loading = nil
+                        phase("running", "", "Checking prior supports"); return
+                    end
+                end
                 supply(required, items, empty, fingerprints, page.supplies); return
             end
             for _, item in ipairs(items) do
                 if item.item == required and not fingerprints[item.slot] then material = item; break end
             end
-            if (method.floor or method.top) and equal(p, target) then
+            if not checking and (method.floor or method.top) and equal(p, target) then
                 local found, block = turtle.inspectDown()
                 local support = found and placements[canonical(block)]
                 local supported = support and (support.solid or support.item:find("_stairs$") or
                     method.item == "minecraft:lantern" and support.item:find("_fence$"))
-                if method.item == "minecraft:blue_orchid" then
+                if target.floor then
+                    supported = found and matches_build(block, target.floor)
+                elseif method.item == "minecraft:blue_orchid" then
                     supported = support and (support.item == "minecraft:moss_block" or support.item == "minecraft:dirt")
                 end
                 if method.top and not confirmed_air(found, block) then
@@ -1705,7 +1774,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 if m.state == "running" and s.location.position.y == target.y + 1 then checked_floor = m.cursor end
                 return
             end
-            if #m.route >= 15000 or not material and not equal(p, goal) and not (d.delivery and d.delivery.pickup) then
+            if #m.route >= 15000 or not checking and not material and not equal(p, goal) and not (d.delivery and d.delivery.pickup) then
                 m.unloading = true
                 begin_return("Restocking " .. required); return
             end
@@ -1794,6 +1863,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 cleared("Verified existing placement")
                 if suffix == "Down" and not control.retry_index then inspected_cursor = m.cursor end
                 flush()
+            elseif checking then
+                self.pause("Support missing or changed at " .. at .. "; expected " .. target.state)
             elseif not confirmed_air(found, block, suffix == "" and "front" or suffix == "Up" and "top" or "bottom") then
                 self.pause("Build conflict at " .. at .. "; expected air or " .. target.state)
             elseif not material or not route_end(m.home, m.route, target) then

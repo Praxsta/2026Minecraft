@@ -295,6 +295,12 @@ function M.new(deps)
             if maintenance and maintenance.building and manifest.building_protocol ~= 1 then
                 fail("Target release cannot retain building journal")
             end
+            if maintenance and maintenance.inspections and manifest.support_protocol ~= 1 then
+                fail("Target release cannot retain support inspection journal")
+            end
+            if maintenance and maintenance.factory and manifest.factory_protocol ~= 1 then
+                fail("Target release cannot retain factory journal")
+            end
             if maintenance and maintenance.demolition and manifest.demolition_protocol ~= 1 then
                 fail("Target release cannot retain demolition journal")
             end

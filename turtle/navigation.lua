@@ -1422,6 +1422,123 @@ local function managed_mining(s, deps, save)
     return self
 end
 
+-- Keep the bounded factory catalogue and peripheral checks outside the survey
+-- executor. The executor owns the lease, action intent and recovery cursor.
+local factory = {cargo = {}, recipes = {}}
+local function factory_recipe(name, output, count, pattern, keys)
+    local parts = {}
+    for i = 1, #pattern do
+        local code = pattern:sub(i, i)
+        if code ~= " " then
+            local item = assert(keys[code])
+            local part = parts[item]
+            if not part then
+                part = {item = item, slots = {}}
+                parts[item] = part
+                parts[#parts + 1] = part
+            end
+            part.slots[#part.slots + 1] = i + math.floor((i - 1) / 3)
+        end
+    end
+    factory.recipes[name] = {components = parts, {output = output, count = count}}
+end
+do
+    local mc, cc, rs = "minecraft:", "computercraft:", "refinedstorage:"
+    for _, item in ipairs({"redstone","iron_ingot","copper_ingot","gold_ingot","diamond","quartz",
+        "slime_ball","string","glowstone_dust"}) do factory.cargo[mc .. item] = true end
+    for _, item in ipairs({"wired_modem","wired_modem_full","cable"}) do factory.cargo[cc .. item] = true end
+    local k = {S=mc.."stone", R=mc.."redstone", G=mc.."glass", P=mc.."glass_pane", C=cc.."computer_normal",
+        I=mc.."iron_ingot", H=mc.."chest", B=mc.."redstone_block", F=mc.."furnace", U=mc.."copper_ingot",
+        Q=mc.."quartz", T=mc.."string", L=mc.."slime_ball", D=mc.."diamond", A=mc.."gold_ingot",
+        W=mc.."glowstone_dust", J=mc.."iron_bars", E=rs.."quartz_enriched_iron", O=rs.."quartz_enriched_copper",
+        s=rs.."silicon", b=rs.."processor_binding", m=rs.."machine_casing", p=rs.."1k_storage_part",
+        a=rs.."advanced_processor", i=rs.."improved_processor", t=rs.."basic_processor", c=rs.."cable",
+        x=rs.."construction_core", y=rs.."destruction_core", r=rs.."importer", e=rs.."exporter",
+        h=rs.."external_storage", f=rs.."interface", v="advancedperipherals:peripheral_casing", M=cc.."wired_modem"}
+    local function grid(id, output, pattern, count) factory_recipe(id, output, count or 1, pattern, k) end
+    grid("full_modem", cc.."wired_modem_full", "M")
+    grid("computer_normal", cc.."computer_normal", "SSS" .. "SRS" .. "SPS")
+    grid("turtle_normal", cc.."turtle_normal", "III" .. "ICI" .. "IHI")
+    grid("redstone_block", mc.."redstone_block", "RRRRRRRRR")
+    grid("iron_bars", mc.."iron_bars", "IIIIII", 16)
+    grid("power_generator", "generatorgalore:copper_generator", "UUU" .. "UFU" .. "UBU")
+    grid("quartz_iron", rs.."quartz_enriched_iron", "II IQ", 4)
+    grid("quartz_copper", rs.."quartz_enriched_copper", "UU UQ", 4)
+    grid("processor_binding", rs.."processor_binding", "TLT", 8)
+    grid("raw_basic_processor", rs.."raw_basic_processor", "bIsR")
+    grid("raw_improved_processor", rs.."raw_improved_processor", "bAsR")
+    grid("raw_advanced_processor", rs.."raw_advanced_processor", "bDsR")
+    grid("machine_casing", rs.."machine_casing", "EEEESEEEE")
+    grid("rs_controller", rs.."controller", "EaE" .. "sms" .. "EsE")
+    grid("rs_1k_part", rs.."1k_storage_part", "sEs" .. "GRG" .. "sGs")
+    grid("rs_1k_block", rs.."1k_storage_block", "EpE" .. "EmE" .. "ERE")
+    grid("rs_cable", rs.."cable", "OOO" .. "GRG" .. "OOO", 12)
+    grid("construction_core", rs.."construction_core", "tW")
+    grid("destruction_core", rs.."destruction_core", "tQ")
+    grid("rs_importer", rs.."importer", "cyi")
+    grid("rs_exporter", rs.."exporter", "cxi")
+    grid("rs_interface", rs.."interface", "ErE" .. "RmR" .. "EeE")
+    grid("external_storage", rs.."external_storage", "xEy" .. "HcH" .. "EiE")
+    grid("peripheral_casing", k.v, "IJI" .. "JBJ" .. "IJI")
+    grid("rs_bridge", "advancedperipherals:rs_bridge", "aha" .. "evr" .. "afa")
+end
+local function endpoint(name, kind)
+    return type(name) == "string" and #name <= #kind + 10 and name:match("^" .. kind .. "%d+$")
+end
+local function bridge(name) return endpoint(name, "rs_bridge_") end
+function factory.valid(moves, count, int)
+    if type(moves) ~= "table" or #moves ~= count or not int(count, 1, 8) then return false end
+    for _, v in ipairs(moves) do
+        if type(v) ~= "table" or v.from == v.to or not int(v.quantity, 1, 64) or
+            not int(v.initial, v.quantity, bridge(v.from) and 2147483647 or 1728) or
+            not int(v.before, 0, (bridge(v.to) and 2147483647 or 1728) - v.quantity) or
+            not (endpoint(v.from, "minecraft:chest_") and (bridge(v.to) or endpoint(v.to, "minecraft:chest_")) or
+                bridge(v.from) and endpoint(v.to, "minecraft:chest_")) or
+            type(v.item) ~= "string" or #v.item > 90 or not v.item:match("^minecraft:[a-z0-9_]+$") then return false end
+    end
+    return true
+end
+local function balance(modem, name, item)
+    if not modem.isPresentRemote(name) then return nil end
+    if bridge(name) then
+        if not modem.callRemote(name, "isOnline") then return nil end
+        local stack, err = modem.callRemote(name, "getItem", {name = item})
+        if not stack and err == "NOT_FOUND" then return 0 end
+        if stack and stack.name == item and not stack.nbt then return stack.count end
+        return nil
+    end
+    if modem.callRemote(name, "size") ~= 27 then return nil end
+    local sum, source, empty = 0
+    local stacks = modem.callRemote(name, "list")
+    for slot = 1, 27 do
+        local stack = stacks[slot]
+        if not stack then empty = empty or slot
+        elseif stack.name == item then
+            if stack.nbt then return nil end
+            sum = sum + stack.count
+            if not source or stack.count > stacks[source].count then source = slot end
+        end
+    end
+    return sum, source, empty, source and stacks[source].count
+end
+function factory.matches(modem, v, moved)
+    return v and balance(modem, v.from, v.item) == v.initial - moved and
+        balance(modem, v.to, v.item) == v.before + moved
+end
+function factory.move(modem, v)
+    local initial, slot, _, available = balance(modem, v.from, v.item)
+    local before, _, empty = balance(modem, v.to, v.item)
+    if initial ~= v.initial or before ~= v.before or not bridge(v.to) and not empty then return false end
+    local filter = {name = v.item, count = v.quantity}
+    local moved
+    if bridge(v.from) then moved = modem.callRemote(v.from, "exportItem", v.to, filter)
+    elseif bridge(v.to) then moved = modem.callRemote(v.to, "importItem", v.from, filter)
+    elseif available and available >= v.quantity then
+        moved = modem.callRemote(v.from, "pushItems", v.to, slot, v.quantity, empty)
+    end
+    return moved == v.quantity
+end
+
 function M.new(deps)
     local turtle, peripheral = deps.turtle, deps.peripheral
     local filename = "relay-navigation.json"
@@ -1466,7 +1583,7 @@ function M.new(deps)
     if s.survey and not deps.survey_factory then
         error("Retained survey requires the verified survey runtime; refusing startup", 0)
     end
-    local survey = deps.survey_factory and deps.survey_factory.new(s, deps, save, inventory_snapshot, next_stack)
+    local survey = deps.survey_factory and deps.survey_factory.new(s, deps, save, inventory_snapshot, next_stack, factory)
     local function stop(detail)
         if s.mission then
             s.mission.state, s.mission.detail = "blocked", string.sub(detail, 1, 256)
