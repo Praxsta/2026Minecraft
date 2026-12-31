@@ -248,6 +248,7 @@ local function snapshot()
                     report.shaped_crafting_protocol = 1
                     report.mixed_crafting_protocol = 1
                     report.resource_protocol = 1
+                    report.direct_protocol = 1
                 end
             end
         end
@@ -279,6 +280,12 @@ local function snapshot()
         if not ok then print("Inventory unavailable: " .. tostring(stock))
         elseif stock then
             payload.report.stock = stock
+            if report.direct_protocol and stock.size == 27 and peripheral.hasType("front", "minecraft:chest") and
+                peripheral.hasType("back", "minecraft:chest") then
+                local read, rear = pcall(stock_snapshot, "back")
+                if not read then print("Rear inventory unavailable: " .. tostring(rear))
+                elseif rear and rear.size == 27 then report.rear_stock = rear end
+            end
             if report.resource_protocol and peripheral.hasType("top", "modem") then
                 local modem = peripheral.wrap("top")
                 if modem and modem.getNamesRemote then
@@ -299,6 +306,11 @@ local function snapshot()
                 end
             end
             local body = textutils.serializeJSON(payload)
+            if report.rear_stock and #body + #config.token + #request.url + 512 > 4096 then
+                report.rear_stock = nil
+                print("Rear inventory exceeds exchange budget")
+                body = textutils.serializeJSON(payload)
+            end
             if (report.wired_chests or report.rs_bridges) and #body + #config.token + #request.url + 512 > 4096 then
                 report.wired_chests, report.rs_bridges = nil, nil
                 print("Wired inventory names exceed exchange budget")

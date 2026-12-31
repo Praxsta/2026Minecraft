@@ -259,7 +259,8 @@ end
 local samples = {["minecraft:sand"]=true, ["minecraft:tuff"]=true, ["minecraft:andesite"]=true,
     ["minecraft:moss_block"]=true, ["minecraft:blue_orchid"]=true}
 local function valid_wire(v, count)
-    if type(v) == "table" and v.moves then return factory.valid(v.moves, count, int) end
+    if type(v) == "table" and v.moves then return factory.valid(v.moves, count, int, v.direct) end
+    if type(v) == "table" and v.direct ~= nil then return false end
     if count ~= 1 then return false end
     local function chest(name)
         return type(name) == "string" and #name <= 26 and name:match("^minecraft:chest_%d+$")
@@ -607,7 +608,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         return slots
     end
     local function wire_matches(v, moved)
-        local modem = deps.peripheral.wrap("top")
+        local modem = factory.network(deps.peripheral, v)
         if v.moves then return factory.matches(modem, v.moves[m.cursor + 1], moved) end
         if not modem or not modem.callRemote or not modem.isPresentRemote or
             not modem.isPresentRemote(v.from) or not modem.isPresentRemote(v.to) then return false end
@@ -922,6 +923,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 demolition = m.parameters.demolition and true or nil,
                 inspections = m.parameters.demolition and m.parameters.demolition.inspections,
                 factory = m.parameters.demolition and m.parameters.demolition.factory,
+                direct = m.parameters.demolition and m.parameters.demolition.wire and m.parameters.demolition.wire.direct,
                 building = m.parameters.demolition and m.parameters.demolition.building}
         end
     end
@@ -1451,7 +1453,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 self.pause("Check wired endpoints, stock and destination capacity"); return
             end
             action("station", copy(s.location), "", function()
-                local modem = deps.peripheral.wrap("top")
+                local modem = factory.network(deps.peripheral, d.wire)
                 if d.wire.moves then return factory.move(modem, v), "Network transfer count mismatch" end
                 local moved = modem.callRemote(v.from, "pushItems", v.to, v.sourceSlot, v.quantity, v.destinationSlot)
                 return moved == v.quantity, "Wired transfer count mismatch"

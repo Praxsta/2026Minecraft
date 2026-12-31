@@ -1486,20 +1486,31 @@ local function endpoint(name, kind)
     return type(name) == "string" and #name <= #kind + 10 and name:match("^" .. kind .. "%d+$")
 end
 local function bridge(name) return endpoint(name, "rs_bridge_") end
-function factory.valid(moves, count, int)
+local function side(name) return name == "front" or name == "back" end
+function factory.network(peripheral, wire)
+    if not wire.direct then return peripheral.wrap("top") end
+    return {
+        isPresentRemote = function(name)
+            return side(name) and peripheral.hasType(name, "minecraft:chest") and peripheral.hasType(name, "inventory")
+        end,
+        callRemote = function(name, method, ...) return peripheral.call(name, method, ...) end
+    }
+end
+function factory.valid(moves, count, int, direct)
     if type(moves) ~= "table" or #moves ~= count or not int(count, 1, 8) then return false end
     for _, v in ipairs(moves) do
         if type(v) ~= "table" or v.from == v.to or not int(v.quantity, 1, 64) or
             not int(v.initial, v.quantity, bridge(v.from) and 2147483647 or 1728) or
             not int(v.before, 0, (bridge(v.to) and 2147483647 or 1728) - v.quantity) or
-            not (endpoint(v.from, "minecraft:chest_") and (bridge(v.to) or endpoint(v.to, "minecraft:chest_")) or
-                bridge(v.from) and endpoint(v.to, "minecraft:chest_")) or
+            not (direct == true and side(v.from) and side(v.to) or direct == nil and
+                (endpoint(v.from, "minecraft:chest_") and (bridge(v.to) or endpoint(v.to, "minecraft:chest_")) or
+                bridge(v.from) and endpoint(v.to, "minecraft:chest_"))) or
             type(v.item) ~= "string" or #v.item > 90 or not v.item:match("^minecraft:[a-z0-9_]+$") then return false end
     end
     return true
 end
 local function balance(modem, name, item)
-    if not modem.isPresentRemote(name) then return nil end
+    if not modem or not modem.isPresentRemote or not modem.isPresentRemote(name) then return nil end
     if bridge(name) then
         if not modem.callRemote(name, "isOnline") then return nil end
         local stack, err = modem.callRemote(name, "getItem", {name = item})

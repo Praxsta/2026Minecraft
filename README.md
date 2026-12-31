@@ -224,6 +224,12 @@ Factory workbenches can also make storage components and fresh ordinary
 computers and turtles. Crafting a turtle does not install software or enrol
 it. A factory delivery may pin other workbench ingredients; this is not a
 dedicated depot receipt. Paused factory work requires a compatible release.
+
+`direct_protocol:1` also supports batches between `front` and `back` single
+vanilla chests at a stationary workbench. Both must be attached directly;
+no modem activation or turtle movement is required. Rear stock is reported
+only with the front inventory when both fit the report budget. Never mix
+direct sides and wired names in a batch. Reserve both inventories exclusively.
 The shaped recipe extension also supports buckets, nuggets, copper blocks,
 clay blocks, flower pots, blackwood planks, and selected stairs and slabs.
 Mixed recipes collect two inputs separately, return staged extras and verify

@@ -301,6 +301,9 @@ function M.new(deps)
             if maintenance and maintenance.factory and manifest.factory_protocol ~= 1 then
                 fail("Target release cannot retain factory journal")
             end
+            if maintenance and maintenance.direct and manifest.direct_protocol ~= 1 then
+                fail("Target release cannot retain direct transfer journal")
+            end
             if maintenance and maintenance.demolition and manifest.demolition_protocol ~= 1 then
                 fail("Target release cannot retain demolition journal")
             end
