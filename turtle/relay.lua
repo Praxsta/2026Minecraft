@@ -136,8 +136,7 @@ print(navigation and "Movement only by explicit bounded automation. Ctrl+T to st
 local function mining_wire()
     local progress = navigation and navigation.mining_progress and navigation.mining_progress()
     if not progress then return end
-    if navigation.survey_unfinished and navigation.survey_unfinished() and
-        navigation.mining_terminal_acknowledged and navigation.mining_terminal_acknowledged() and
+    if navigation.mining_terminal_acknowledged and navigation.mining_terminal_acknowledged() and
         ({completed = true, partial = true, cancelled = true, failed = true})[progress.state] then return end
     local parameters = mining_wire_parameters
     if progress.scan_candidates or progress.discarded or (parameters and parameters.overall_area) then
@@ -171,12 +170,8 @@ end
 local function survey_wire()
     local progress = navigation and navigation.survey_progress and navigation.survey_progress()
     if not progress then return end
-    if progress.state == "completed" or progress.state == "cancelled" then
-        local legacy = navigation.progress()
-        if navigation.survey_terminal_acknowledged and navigation.survey_terminal_acknowledged() and
-            ((navigation.mining_unfinished and navigation.mining_unfinished()) or
-                (legacy and (legacy.state == "running" or legacy.state == "returning"))) then return end
-    end
+    if (progress.state == "completed" or progress.state == "cancelled") and
+        navigation.survey_terminal_acknowledged and navigation.survey_terminal_acknowledged() then return end
     return progress
 end
 
@@ -250,6 +245,7 @@ local function snapshot()
                     report.crafting_protocol = 1
                     report.shaped_crafting_protocol = 1
                     report.mixed_crafting_protocol = 1
+                    report.resource_protocol = 1
                 end
             end
         end
@@ -281,7 +277,28 @@ local function snapshot()
         if not ok then print("Inventory unavailable: " .. tostring(stock))
         elseif stock then
             payload.report.stock = stock
+            if report.resource_protocol and peripheral.hasType("top", "modem") then
+                local modem = peripheral.wrap("top")
+                if modem and modem.getNamesRemote then
+                    local connected, names = pcall(modem.getNamesRemote)
+                    if not connected then print("Wired network unavailable: " .. tostring(names))
+                    else
+                        local chests = {}
+                        for _, name in ipairs(names) do
+                            if name:match("^minecraft:chest_%d+$") and #name <= 26 then chests[#chests + 1] = name end
+                        end
+                        table.sort(chests)
+                        if #chests > 16 then print("Use a dedicated resource network of at most 16 chests")
+                        elseif #chests > 0 then report.wired_chests = chests end
+                    end
+                end
+            end
             local body = textutils.serializeJSON(payload)
+            if report.wired_chests and #body + #config.token + #request.url + 512 > 4096 then
+                report.wired_chests = nil
+                print("Wired inventory names exceed exchange budget")
+                body = textutils.serializeJSON(payload)
+            end
             if #body + #config.token + #request.url + 512 <= 4096 then request.body = body
             else report.stock = nil; print("Inventory snapshot exceeds exchange budget") end
         end
@@ -395,6 +412,7 @@ local function wait_with_progress(seconds)
 end
 
 local function relay_loop()
+local idle_wait = 1
 repeat
     local result, reason, started = exchange()
     local acknowledge_now = false
@@ -427,6 +445,13 @@ repeat
         local physical_busy = nonterminal(job) or nonterminal(result.job) or
             nonterminal(navigation and navigation.progress()) or nonterminal(result.automation) or
             nonterminal(mining_status and mining_status()) or nonterminal(result.mining) or survey_busy
+        -- All computers share the server upload budget. Yield bandwidth only while idle.
+        if physical_busy or nonterminal(result.update) or result.movement_calibration_required then
+            idle_wait = 1
+        elseif execution then
+            if os.epoch("utc") - started >= 500 then idle_wait = 4 end
+            wait = idle_wait
+        end
         if survey_busy and (nonterminal(job) or nonterminal(result.job) or
             nonterminal(mining_status and mining_status()) or nonterminal(result.mining) or
             (type(result.automation) == "table" and result.automation.kind ~= "calibrate" and nonterminal(result.automation))) then

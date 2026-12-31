@@ -30,6 +30,13 @@ The separately hosted CMS retains missions and coordinates the turtle through
 authenticated HTTPS. The turtle reports progress while working and journals
 each physical action locally. No arbitrary server-supplied Lua is executed.
 
+Managed clients wait one real second between healthy exchanges while working.
+If an idle exchange takes at least half a second, that client waits four
+seconds between idle polls to leave upload bandwidth for active workers.
+New work restores the normal interval. Location and inventory reporting
+continue; only already acknowledged terminal mining and survey checkpoints
+are omitted from subsequent reports. This does not extend execution leases.
+
 - Equip a diamond pickaxe and AP chunk controller.
 - Verify absolute coordinates, cardinal facing, world and dimension in the CMS.
 - Put the destination inventory **directly below home**.
@@ -194,6 +201,11 @@ Builder pickups may pin the entire initial chest balance and request part
 of its first stack. A changed balance, mixed bay or short leading stack
 stops the transfer before withdrawal. Furnace pickups remain exact.
 The workbench can craft eight furnaces per 64 cobblestone.
+Resource workbenches can also craft wired modems and cable. A wired modem
+above the workbench can expose up to 16 networked single vanilla chests.
+With both chests exclusive, one approved transfer moves plain items from
+an exact stack to an empty slot. The journal checks both endpoint slots
+on recovery. Reconcile any partial transfer before resuming.
 The shaped recipe extension also supports buckets, nuggets, copper blocks,
 clay blocks, flower pots, blackwood planks, and selected stairs and slabs.
 Mixed recipes collect two inputs separately, return staged extras and verify

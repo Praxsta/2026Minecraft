@@ -139,6 +139,15 @@ local function stance(target, method)
 end
 local square = {1, 2, 5, 6}
 local recipes = {
+    wired_transfer = {},
+    wired_modem = {components = {
+        {item = "minecraft:stone", slots = {1,2,3,5,7,9,10,11}},
+        {item = "minecraft:redstone", slots = {6}}},
+        {output = "computercraft:wired_modem", count = 1}},
+    network_cable = {components = {
+        {item = "minecraft:stone", slots = {2,5,7,10}},
+        {item = "minecraft:redstone", slots = {6}}},
+        {output = "computercraft:cable", count = 6}},
     copper_generator = {components = {
         {item = "minecraft:copper_ingot", slots = {1,2,3,9,10,11}},
         {item = "minecraft:glass", slots = {5,7}}},
@@ -233,6 +242,20 @@ local function valid_cargo(v)
 end
 local samples = {["minecraft:sand"]=true, ["minecraft:tuff"]=true, ["minecraft:andesite"]=true,
     ["minecraft:moss_block"]=true, ["minecraft:blue_orchid"]=true}
+local function valid_wire(v)
+    local function chest(name)
+        return type(name) == "string" and #name <= 26 and name:match("^minecraft:chest_%d+$")
+    end
+    return type(v) == "table" and chest(v.from) and chest(v.to) and v.from ~= v.to and
+        int(v.sourceSlot, 1, 27) and int(v.destinationSlot, 1, 27) and int(v.initial, 1, 64) and
+        int(v.quantity, 1, v.initial) and type(v.item) == "string" and #v.item <= 128 and
+        v.item:match("^[a-z0-9_.%-]+:[a-z0-9_./%-]+$")
+end
+local function same_wire(a,b)
+    return not a and not b or a and b and a.from == b.from and a.to == b.to and
+        a.sourceSlot == b.sourceSlot and a.destinationSlot == b.destinationSlot and
+        a.initial == b.initial and a.quantity == b.quantity and a.item == b.item
+end
 local function demolition_valid(d)
     if type(d) == "table" and d.delivery ~= nil then
         local v = d.delivery
@@ -245,6 +268,8 @@ local function demolition_valid(d)
         type(d.reserved_slots) ~= "table" or #d.reserved_slots > 8 or
         (d.harvest ~= nil and (not samples[d.harvest] or d.count > 64 or d.building or d.recipe)) or
         (d.recipe ~= nil and (not recipes[d.recipe] or d.building or #d.reserved_slots > 0 or d.count > 128)) or
+        (d.recipe == "wired_transfer" and (d.count ~= 1 or not valid_wire(d.wire))) or
+        (d.wire ~= nil and d.recipe ~= "wired_transfer") or
         (d.building ~= nil and (d.building ~= true or #d.reserved_slots ~= 0)) then return false end
     local last = 0
     for _, slot in ipairs(d.reserved_slots) do
@@ -302,6 +327,7 @@ local function same_parameters(a, b)
     return parameters(a) and parameters(b) and a.radius == b.radius and
         ((not a.demolition and not b.demolition) or (a.demolition and b.demolition and
             a.demolition.building == b.demolition.building and a.demolition.recipe == b.demolition.recipe and
+            same_wire(a.demolition.wire, b.demolition.wire) and
             a.demolition.harvest == b.demolition.harvest and
             ((not a.demolition.delivery and not b.demolition.delivery) or
                 (a.demolition.delivery and b.demolition.delivery and a.demolition.delivery.item == b.demolition.delivery.item and
@@ -395,7 +421,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
     local self, m, remote = {}, s.survey, nil
     local detour, detour_attempts = nil, 0
     local home_request, shortcut, shortcut_blocked
-    local checked_floor
+    local checked_floor, inspected_cursor
     local runner, turtle = deps.execution, deps.turtle
     local function invalid() error("Invalid survey journal; inspect relay-navigation.json", 0) end
     local function route_end(home, route, avoid)
@@ -542,7 +568,26 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         end
         return slots
     end
+    local function wire_matches(v, moved)
+        local modem = deps.peripheral.wrap("top")
+        if not modem or not modem.callRemote or not modem.isPresentRemote or
+            not modem.isPresentRemote(v.from) or not modem.isPresentRemote(v.to) then return false end
+        local function matches(name, slot, count)
+            if modem.callRemote(name, "size") ~= 27 then return false end
+            local item = modem.callRemote(name, "list")[slot]
+            if count == 0 then return not item end
+            return item and not item.nbt and item.name == v.item and item.count == count
+        end
+        return matches(v.from, v.sourceSlot, v.initial - moved) and matches(v.to, v.destinationSlot, moved)
+    end
     local function slots_match(slots)
+        local v = m.parameters.demolition.wire
+        if v then
+            if type(slots) ~= "table" or (slots.moved ~= 0 and slots.moved ~= v.quantity) then return false end
+            local ok, matches = pcall(wire_matches, v, slots.moved)
+            if not ok then return false end
+            return matches
+        end
         if type(slots) ~= "table" or #slots ~= 16 then return false end
         for i, item in ipairs(workbench_slots()) do
             local expected = slots[i]
@@ -1345,6 +1390,28 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             self.pause("Face the verified supply inventory"); return
         end
         local slots = workbench_slots()
+        if d.wire then
+            local v = d.wire
+            for _, item in ipairs(slots) do
+                if item then self.pause("Empty the wired controller before transfer"); return end
+            end
+            if m.cancel_requested or control.command == "return" or m.cursor == d.count then
+                m.unloaded = true
+                phase(m.cancel_requested and "cancelled" or (m.cursor == d.count and "completed" or "paused"),
+                    "arrived", m.cursor == d.count and "Verified wired transfer" or "No wired transfer")
+                runner.stop(); return
+            end
+            if not slots_match({moved = 0}) then
+                self.pause("Check wired chests, exact source stack and empty destination slot"); return
+            end
+            action("station", copy(s.location), "", function()
+                local modem = deps.peripheral.wrap("top")
+                local moved = modem.callRemote(v.from, "pushItems", v.to, v.sourceSlot, v.quantity, v.destinationSlot)
+                return moved == v.quantity, "Wired transfer count mismatch"
+            end, {initial = {moved = 0}, expected = {moved = v.quantity}, finished = true, next_stage = 0,
+                description = "Transferred " .. v.quantity .. " " .. v.item})
+            return
+        end
         local function perform(slot, description, next_stage, expected, execute, finished)
             if not turtle.select(slot) then self.pause("Cannot select workbench slot"); return end
             action("station", copy(s.location), "", execute, {initial = slots, expected = expected,
@@ -1656,7 +1723,9 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             local ceiling = m.parameters.travel_bounds.max.y
             local box = m.parameters.bounds
             local outside = p.x < box.min.x or p.x > box.max.x or p.z < box.min.z or p.z > box.max.z
-            if p.y < goal.y or (outside and p.y < ceiling) then move("U", false)
+            -- Retrace a support inspection before crossing cells the next course must fill.
+            local retreat = inspected_cursor == m.cursor and p.y <= box.max.y and p.y < ceiling and m.route:sub(-1) == "D"
+            if p.y < goal.y or (outside and p.y < ceiling) or retreat then move("U", false)
             elseif p.x ~= goal.x then move(p.x < goal.x and "E" or "W", false, p.y < ceiling)
             else move(p.z < goal.z and "S" or "N", false, p.y < ceiling) end
             return
@@ -1723,6 +1792,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 if not lease then return end
                 m.steps, m.execution_lease_id, m.unloaded = m.steps + 1, lease, false
                 cleared("Verified existing placement")
+                if suffix == "Down" and not control.retry_index then inspected_cursor = m.cursor end
                 flush()
             elseif not confirmed_air(found, block, suffix == "" and "front" or suffix == "Up" and "top" or "bottom") then
                 self.pause("Build conflict at " .. at .. "; expected air or " .. target.state)
