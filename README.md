@@ -145,6 +145,10 @@ if a transformation has already succeeded.
 
 Building uses the survey/site-work journal, movement reservations, execution
 leases and explicit recovery controls. The building flag is immutable.
+With a CMS page supply hint, a builder can take up to 16 plain stacks
+together if every item fits the remaining page bill and the current material
+is present. Other inventories use single-material staging. This does not
+change delivery missions or the number of authorized actions.
 Builders place down, forward for wall mounts or up for hanging lanterns.
 They check the resulting state and inventory decrement, allowing Minecraft
 to compute pane/fence arms, stair corners and leaf distance. Existing

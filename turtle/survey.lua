@@ -1251,11 +1251,45 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
         end
         return true
     end
-    local function supply(required, items, empty, fingerprints)
+    local function supply(required, items, empty, fingerprints, supplies)
         local chest = storage()
         if not chest then return end
         -- A running machine can consume stock between trips. Charge it in one drop.
         local delivery = m.parameters.demolition.delivery
+        local function withdraw(first)
+            if not empty then self.pause("Cannot reach " .. required .. " in first 16 stacks; return supplies"); return end
+            if not turtle.select(empty) then self.pause("Cannot select material slot"); return end
+            local count = math.min(64, first.count)
+            action("suckDown", copy(s.location), "", function() return turtle.suckDown(count) end,
+                {slot = empty, item = first.name, nbt = first.nbt, count = count})
+        end
+        -- Only batch a dedicated page load. Mixed storage keeps the normal staging rules.
+        if not delivery and type(supplies) == "table" and supplies[required] then
+            local stacks, counts, slots, plain = chest.list(), {}, 0, true
+            local function count(name, amount, tagged)
+                slots = slots + 1
+                counts[name] = (counts[name] or 0) + amount
+                if tagged or not int(supplies[name], 1, 64) or counts[name] > supplies[name] then plain = false end
+            end
+            for _, item in ipairs(items) do count(item.item, item.count, fingerprints[item.slot]) end
+            local first
+            for slot = 1, chest.size() do
+                local stack = stacks[slot]
+                if stack then
+                    first = first or stack
+                    count(stack.name, stack.count, stack.nbt)
+                end
+            end
+            if plain and slots <= 16 and counts[required] then
+                if not first then
+                    m.loading = nil
+                    phase("running", "", "Loaded building supplies")
+                    return
+                end
+                withdraw(first)
+                return
+            end
+        end
         local minimum = delivery and delivery.port and (delivery.quantity - (delivery.initial or 0)) or 1
         local keep, extra
         for _, item in ipairs(items) do
@@ -1288,11 +1322,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
                 return
             end
             -- suckDown cannot address a chest slot. Stage at most the turtle's free slots.
-            if not empty then self.pause("Cannot reach " .. required .. " in first 16 stacks; return supplies"); return end
-            if not turtle.select(empty) then self.pause("Cannot select material slot"); return end
-            local count = math.min(64, first.count)
-            action("suckDown", copy(s.location), "", function() return turtle.suckDown(count) end,
-                {slot = empty, item = first.name, nbt = first.nbt, count = count})
+            withdraw(first)
         elseif extra then
             if not turtle.select(extra.slot) then self.pause("Cannot return staged supplies"); return end
             action("dropDown", copy(s.location), "", turtle.dropDown,
@@ -1586,7 +1616,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack)
             end
             if m.loading then
                 if not same_home(s.location, m.home) or #m.route > 0 then self.pause("Loading requires verified home"); return end
-                supply(required, items, empty, fingerprints); return
+                supply(required, items, empty, fingerprints, page.supplies); return
             end
             for _, item in ipairs(items) do
                 if item.item == required and not fingerprints[item.slot] then material = item; break end
