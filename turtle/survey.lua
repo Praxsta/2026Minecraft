@@ -301,7 +301,9 @@ local function demolition_valid(d)
         (d.building ~= nil and (d.building ~= true or #d.reserved_slots ~= 0)) then return false end
     local needs_factory = factory.recipes[d.recipe] or d.wire and d.wire.moves or
         d.delivery and (d.delivery.bench or factory.cargo[d.delivery.item])
-    if (d.factory == true) ~= (not not needs_factory) then return false end
+    -- Ingot pickups predate factory cargo. Their furnace port already pins the item and direction.
+    local legacy_output = d.delivery and d.delivery.port == "output" and d.factory == nil
+    if not legacy_output and (d.factory == true) ~= (not not needs_factory) then return false end
     local last = 0
     for _, slot in ipairs(d.reserved_slots) do
         if not int(slot, last + 1, 16) then return false end
