@@ -230,6 +230,15 @@ vanilla chests at a stationary workbench. Both must be attached directly;
 no modem activation or turtle movement is required. Rear stock is reported
 only with the front inventory when both fit the report budget. Never mix
 direct sides and wired names in a batch. Reserve both inventories exclusively.
+
+`central_protocol:1` adds gold, silicon and processor furnace handling.
+A workbench with a single vanilla front chest and a directly attached `rs_bridge`
+above it reports online energy, buffer, item capacity, usage and up to four
+plain intake balances when available. Unknown is not zero. An approved site
+test imports one item and exports it back; a separate approved deposit imports
+up to 64. Both use the existing leased transfer journal. Verify this layout
+on the installed pack before relying on it; a chest alone is not RS.
+
 The shaped recipe extension also supports buckets, nuggets, copper blocks,
 clay blocks, flower pots, blackwood planks, and selected stairs and slabs.
 Mixed recipes collect two inputs separately, return staged extras and verify

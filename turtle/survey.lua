@@ -253,14 +253,15 @@ local function valid_cargo(v)
     if not v.port then return item == "minecraft:chest" and (building_cargo[v.item] or cargo[v.item] or factory.cargo[v.item]) end
     if item ~= "minecraft:furnace" or not ports[v.port] or not int(v.quantity, 1, 64) or
         (v.port == "output") ~= (v.pickup == true) then return false end
+    if factory.firing[v.port] and factory.firing[v.port][v.item] then return true end
     for _, name in ipairs(ports[v.port].items) do if v.item == "minecraft:" .. name then return true end end
     return not v.pickup and v.item == "regions_unexplored:blackwood_log"
 end
 local samples = {["minecraft:sand"]=true, ["minecraft:tuff"]=true, ["minecraft:andesite"]=true,
     ["minecraft:moss_block"]=true, ["minecraft:blue_orchid"]=true}
 local function valid_wire(v, count)
-    if type(v) == "table" and v.moves then return factory.valid(v.moves, count, int, v.direct) end
-    if type(v) == "table" and v.direct ~= nil then return false end
+    if type(v) == "table" and v.moves then return factory.valid(v.moves, count, int, v.direct, v.central) end
+    if type(v) == "table" and (v.direct ~= nil or v.central ~= nil) then return false end
     if count ~= 1 then return false end
     local function chest(name)
         return type(name) == "string" and #name <= 26 and name:match("^minecraft:chest_%d+$")
@@ -302,7 +303,8 @@ local function demolition_valid(d)
     local needs_factory = factory.recipes[d.recipe] or d.wire and d.wire.moves or
         d.delivery and (d.delivery.bench or factory.cargo[d.delivery.item])
     -- Ingot pickups predate factory cargo. Their furnace port already pins the item and direction.
-    local legacy_output = d.delivery and d.delivery.port == "output" and d.factory == nil
+    local legacy_output = d.delivery and d.delivery.port == "output" and d.factory == nil and
+        not factory.firing.output[d.delivery.item]
     if not legacy_output and (d.factory == true) ~= (not not needs_factory) then return false end
     local last = 0
     for _, slot in ipairs(d.reserved_slots) do
@@ -362,6 +364,7 @@ local function same_parameters(a, b)
             a.demolition.building == b.demolition.building and a.demolition.recipe == b.demolition.recipe and
             a.demolition.inspections == b.demolition.inspections and
             a.demolition.factory == b.demolition.factory and
+            a.demolition.central == b.demolition.central and
             same_wire(a.demolition.wire, b.demolition.wire) and
             a.demolition.harvest == b.demolition.harvest and
             ((not a.demolition.delivery and not b.demolition.delivery) or
@@ -926,6 +929,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 inspections = m.parameters.demolition and m.parameters.demolition.inspections,
                 factory = m.parameters.demolition and m.parameters.demolition.factory,
                 direct = m.parameters.demolition and m.parameters.demolition.wire and m.parameters.demolition.wire.direct,
+                central = m.parameters.demolition and (m.parameters.demolition.central or
+                    m.parameters.demolition.wire and m.parameters.demolition.wire.central),
                 building = m.parameters.demolition and m.parameters.demolition.building}
         end
     end

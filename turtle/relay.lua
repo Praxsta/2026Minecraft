@@ -235,6 +235,7 @@ local function snapshot()
                 report.building_protocol = 1
                 report.support_protocol = 1
                 report.factory_protocol = 1
+                if navigation.central_snapshot then report.central_protocol = 1 end
                 report.delivery_protocol = 1
                 report.building_cargo_protocol = 1
                 report.depot_slice_protocol = 1
@@ -280,6 +281,12 @@ local function snapshot()
         if not ok then print("Inventory unavailable: " .. tostring(stock))
         elseif stock then
             payload.report.stock = stock
+            if report.central_protocol and report.direct_protocol and stock.size == 27 and peripheral.hasType("front", "minecraft:chest") and
+                peripheral.hasType("top", "rs_bridge") then
+                local read, status = pcall(navigation.central_snapshot, stock)
+                if read then report.rs_network = status
+                else print("RS Bridge unavailable: " .. tostring(status)) end
+            end
             if report.direct_protocol and stock.size == 27 and peripheral.hasType("front", "minecraft:chest") and
                 peripheral.hasType("back", "minecraft:chest") then
                 local read, rear = pcall(stock_snapshot, "back")
@@ -314,6 +321,11 @@ local function snapshot()
             if (report.wired_chests or report.rs_bridges) and #body + #config.token + #request.url + 512 > 4096 then
                 report.wired_chests, report.rs_bridges = nil, nil
                 print("Wired inventory names exceed exchange budget")
+                body = textutils.serializeJSON(payload)
+            end
+            if report.rs_network and #body + #config.token + #request.url + 512 > 4096 then
+                report.rs_network = nil
+                print("RS Bridge exceeds exchange budget")
                 body = textutils.serializeJSON(payload)
             end
             if #body + #config.token + #request.url + 512 <= 4096 then request.body = body

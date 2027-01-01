@@ -1445,7 +1445,13 @@ end
 do
     local mc, cc, rs = "minecraft:", "computercraft:", "refinedstorage:"
     for _, item in ipairs({"redstone","iron_ingot","copper_ingot","gold_ingot","diamond","quartz",
-        "slime_ball","string","glowstone_dust"}) do factory.cargo[mc .. item] = true end
+        "slime_ball","string","glowstone_dust","raw_gold"}) do factory.cargo[mc .. item] = true end
+    factory.firing = {input = {[mc.."raw_gold"]=true, [mc.."quartz"]=true}, output = {[mc.."gold_ingot"]=true, [rs.."silicon"]=true}}
+    for _, tier in ipairs({"basic","improved","advanced"}) do
+        factory.firing.input[rs.."raw_"..tier.."_processor"] = true
+        factory.firing.output[rs..tier.."_processor"] = true
+    end
+    for _, items in pairs(factory.firing) do for item in pairs(items) do factory.cargo[item] = true end end
     for _, item in ipairs({"wired_modem","wired_modem_full","cable"}) do factory.cargo[cc .. item] = true end
     local k = {S=mc.."stone", R=mc.."redstone", G=mc.."glass", P=mc.."glass_pane", C=cc.."computer_normal",
         I=mc.."iron_ingot", H=mc.."chest", B=mc.."redstone_block", F=mc.."furnace", U=mc.."copper_ingot",
@@ -1485,29 +1491,46 @@ end
 local function endpoint(name, kind)
     return type(name) == "string" and #name <= #kind + 10 and name:match("^" .. kind .. "%d+$")
 end
-local function bridge(name) return endpoint(name, "rs_bridge_") end
+local function bridge(name) return name == "top" or endpoint(name, "rs_bridge_") end
 local function side(name) return name == "front" or name == "back" end
 function factory.network(peripheral, wire)
     if not wire.direct then return peripheral.wrap("top") end
     return {
         isPresentRemote = function(name)
+            if name == "top" then return wire.central and peripheral.hasType(name, "rs_bridge") end
             return side(name) and peripheral.hasType(name, "minecraft:chest") and peripheral.hasType(name, "inventory")
         end,
         callRemote = function(name, method, ...) return peripheral.call(name, method, ...) end
     }
 end
-function factory.valid(moves, count, int, direct)
+function factory.valid(moves, count, int, direct, central)
     if type(moves) ~= "table" or #moves ~= count or not int(count, 1, 8) then return false end
-    for _, v in ipairs(moves) do
+    if central ~= nil and (not uuid(central) or count > 2 or direct ~= true) then return false end
+    for i, v in ipairs(moves) do
         if type(v) ~= "table" or v.from == v.to or not int(v.quantity, 1, 64) or
             not int(v.initial, v.quantity, bridge(v.from) and 2147483647 or 1728) or
             not int(v.before, 0, (bridge(v.to) and 2147483647 or 1728) - v.quantity) or
-            not (direct == true and side(v.from) and side(v.to) or direct == nil and
-                (endpoint(v.from, "minecraft:chest_") and (bridge(v.to) or endpoint(v.to, "minecraft:chest_")) or
-                bridge(v.from) and endpoint(v.to, "minecraft:chest_"))) or
+            not (central and (i == 1 and v.from == "front" and v.to == "top" or
+                i == 2 and v.from == "top" and v.to == "front" and v.quantity == 1 and moves[1].quantity == 1 and
+                v.item == moves[1].item and v.initial == moves[1].before + 1 and v.before == moves[1].initial - 1) or
+                not central and direct == true and side(v.from) and side(v.to) or direct == nil and
+                (endpoint(v.from, "minecraft:chest_") and (endpoint(v.to, "rs_bridge_") or endpoint(v.to, "minecraft:chest_")) or
+                endpoint(v.from, "rs_bridge_") and endpoint(v.to, "minecraft:chest_"))) or
             type(v.item) ~= "string" or #v.item > 90 or not v.item:match("^minecraft:[a-z0-9_]+$") then return false end
     end
     return true
+end
+local function powered(modem)
+    if not modem.isPresentRemote("top") or not modem.callRemote("top", "isOnline") then return end
+    local energy = modem.callRemote("top", "getStoredEnergy")
+    local buffer = modem.callRemote("top", "getEnergyCapacity")
+    local capacity = modem.callRemote("top", "getMaxItemStorage")
+    local used = modem.callRemote("top", "getUsedItemStorage")
+    if type(energy) == "number" and energy > 0 and type(buffer) == "number" and buffer >= energy and
+        type(capacity) == "number" and capacity > 0 and capacity <= 9007199254740991 and capacity % 1 == 0 and
+        type(used) == "number" and used >= 0 and used <= capacity and used % 1 == 0 then
+        return {energy = energy, buffer = buffer, capacity = capacity, used = used, balances = {}}
+    end
 end
 local function balance(modem, name, item)
     if not modem or not modem.isPresentRemote or not modem.isPresentRemote(name) then return nil end
@@ -1515,7 +1538,8 @@ local function balance(modem, name, item)
         if not modem.callRemote(name, "isOnline") then return nil end
         local stack, err = modem.callRemote(name, "getItem", {name = item})
         if not stack and err == "NOT_FOUND" then return 0 end
-        if stack and stack.name == item and not stack.nbt then return stack.count end
+        if stack and stack.name == item and not stack.nbt and
+            (stack.components == nil or type(stack.components) == "table" and not next(stack.components)) then return stack.count end
         return nil
     end
     if modem.callRemote(name, "size") ~= 27 then return nil end
@@ -1533,13 +1557,18 @@ local function balance(modem, name, item)
     return sum, source, empty, source and stacks[source].count
 end
 function factory.matches(modem, v, moved)
-    return v and balance(modem, v.from, v.item) == v.initial - moved and
+    return v and (v.to ~= "top" and v.from ~= "top" or powered(modem) ~= nil) and
+        balance(modem, v.from, v.item) == v.initial - moved and
         balance(modem, v.to, v.item) == v.before + moved
 end
 function factory.move(modem, v)
     local initial, slot, _, available = balance(modem, v.from, v.item)
     local before, _, empty = balance(modem, v.to, v.item)
     if initial ~= v.initial or before ~= v.before or not bridge(v.to) and not empty then return false end
+    if v.to == "top" or v.from == "top" then
+        local status = powered(modem)
+        if not status or v.to == "top" and status.capacity - status.used < v.quantity then return false end
+    end
     local filter = {name = v.item, count = v.quantity}
     local moved
     if bridge(v.from) then moved = modem.callRemote(v.from, "exportItem", v.to, filter)
@@ -1612,6 +1641,23 @@ function M.new(deps)
         else stop("Interrupted action; position/inventory uncertain. Operator calibration required") end
     end
     local self = {}
+    function self.central_snapshot(stock)
+        local modem = factory.network(deps.peripheral, {direct = true, central = true})
+        local status = powered(modem)
+        if not status then return end
+        local checked = 0
+        for item in pairs(stock.items) do
+            if item:match("^minecraft:[a-z0-9_]+$") and #item <= 90 then
+                local amount = balance(modem, "top", item)
+                if type(amount) == "number" and amount >= 0 and amount <= 2147483647 and amount % 1 == 0 then
+                    status.balances[item] = amount
+                end
+                checked = checked + 1
+                if checked == 4 then break end
+            end
+        end
+        return status
+    end
     local recovery_confidence
     function self.invalidate(reason)
         recovery_confidence = nil
