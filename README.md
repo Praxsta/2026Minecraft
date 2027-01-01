@@ -175,6 +175,13 @@ allows four matching spruce or dark oak saplings on a surveyed 2x2 soil bed.
 Growth and harvesting are separate from planting. A paused inspection job
 requires a release supporting that contract.
 
+`crop_protocol:1` extends surveyed collection to natural, mature Actually
+Additions flax and rice. Only the exact `age=7,persistent=true` states
+are eligible. A job removes at most eight plants of one kind, without
+replanting. The turtle checks the live state, produce and seed deltas and
+cleared cell, then unloads at home. Unexpected drops pause the job. A
+paused crop journal requires a release with the same capability.
+
 An ordinary failed placement with unchanged count and confirmed air records
 a miss and stops the lease for acknowledgement. Three consecutive misses
 pause work. The worker keeps missed targets in its journal, returns before

@@ -277,6 +277,18 @@ local function valid_cargo(v, storage)
 end
 local samples = {["minecraft:sand"]=true, ["minecraft:tuff"]=true, ["minecraft:andesite"]=true,
     ["minecraft:moss_block"]=true, ["minecraft:blue_orchid"]=true}
+local crops = {
+    ["actuallyadditions:flax[age=7,persistent=true]"] = {"minecraft:string", 2, 6},
+    ["actuallyadditions:rice[age=7,persistent=true]"] = {"actuallyadditions:rice", 1, 3}
+}
+local function crop_drops(state, before, _, after)
+    local crop, seeds = crops[state], state:match("^[^%[]+") .. "_seeds"
+    for item, count in pairs(before) do after[item] = (after[item] or 0) - count end
+    for item, count in pairs(after) do
+        if item ~= crop[1] and item ~= seeds and count ~= 0 then return false end
+    end
+    return int(after[crop[1]], crop[2], crop[3]) and int(after[seeds], 1, 2)
+end
 local function valid_wire(v, count)
     if type(v) == "table" and v.moves then return factory.valid(v.moves, count, int, v.direct, v.central) end
     if type(v) == "table" and (v.direct ~= nil or v.central ~= nil) then return false end
@@ -312,7 +324,8 @@ local function demolition_valid(d)
     if type(d) ~= "table" or not int(d.count, 1, 16384) or not uuid(d.survey_id) or
         type(d.digest) ~= "string" or #d.digest ~= 64 or not d.digest:match("^[a-f0-9]+$") or
         type(d.reserved_slots) ~= "table" or #d.reserved_slots > 8 or
-        (d.harvest ~= nil and (not samples[d.harvest] or d.count > 64 or d.building or d.recipe)) or
+        (d.harvest ~= nil and (not (samples[d.harvest] or crops[d.harvest]) or d.count > 64 or d.building or d.recipe)) or
+        (crops[d.harvest] and (d.count > 8 or #d.reserved_slots > 0)) or
         (d.recipe ~= nil and (not recipes[d.recipe] or d.building or #d.reserved_slots > 0 or d.count > 128)) or
         (d.recipe == "wired_transfer" and not valid_wire(d.wire, d.count)) or
         (d.wire ~= nil and d.recipe ~= "wired_transfer") or
@@ -949,6 +962,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         if self.update_ready(control) then
             return {module = "survey", id = m.id, revision = m.revision, location = copy(s.location),
                 demolition = m.parameters.demolition and true or nil,
+                crop = m.parameters.demolition and crops[m.parameters.demolition.harvest] ~= nil,
                 inspections = m.parameters.demolition and m.parameters.demolition.inspections,
                 storage = m.parameters.demolition and (m.parameters.demolition.storage or
                     m.parameters.demolition.recipe == "pane_set" or m.parameters.demolition.recipe == "pack_iron" or
@@ -1095,7 +1109,11 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             end
             runner.stop()
         elseif name == "digDown" and (result or (result == false and detail == "Nothing to dig here")) then
-            if confirmed_air(turtle.inspectDown()) then
+            local d = m.parameters.demolition
+            if crops[d.harvest] and (not result or not crop_drops(d.harvest, s.intent.counts, inventory_snapshot(turtle, d))) then
+                m.state, m.event, m.detail = "paused", "blocked", "Crop yield changed; verify drops and return home"
+                runner.stop()
+            elseif confirmed_air(turtle.inspectDown()) then
                 cleared(result and "Verified removal" or "Target already clear")
             else
                 m.state, m.event, m.detail = "paused", "blocked", "Removal not confirmed; review target"
@@ -1932,7 +1950,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             end
             return
         end
-        if d.harvest and (not found or not block or block.name ~= d.harvest or target.state ~= d.harvest) then
+        if d.harvest and (not found or not block or canonical(block) ~= d.harvest or target.state ~= d.harvest) then
             self.pause("Sample changed or missing at " .. at); return
         end
         if confirmed_air(found, block) then
@@ -1952,7 +1970,12 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             self.pause("Target changed or protected at " .. at .. "; expected " .. target.state); return
         end
         if not empty or not turtle.select(empty) then self.pause("No unreserved collection slot"); return end
-        action("digDown", copy(s.location), m.route, turtle.digDown, {target = copy(target)})
+        local evidence = {target = copy(target)}
+        if crops[d.harvest] then
+            local _, counts = inventory_snapshot(turtle, d)
+            evidence.counts = counts
+        end
+        action("digDown", copy(s.location), m.route, turtle.digDown, evidence)
     end
     function self.apply(control)
         if control == nil or control == deps.null then

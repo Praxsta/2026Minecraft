@@ -233,6 +233,7 @@ local function snapshot()
                 report.approach_protocol = 1
                 report.demolition_protocol = 1
                 report.harvest_protocol = 1
+                report.crop_protocol = 1
                 report.building_protocol = 1
                 report.support_protocol = 1
                 report.factory_protocol = 1
