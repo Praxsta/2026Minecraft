@@ -319,6 +319,9 @@ function M.new(deps)
             if maintenance and maintenance.bay and manifest.bay_protocol ~= 1 then
                 fail("Target release cannot retain warehouse installation journal")
             end
+            if maintenance and maintenance.fitting and manifest.fitting_protocol ~= 1 then
+                fail("Target release cannot retain fitted turtle journal")
+            end
             if maintenance and maintenance.equipment and manifest.equipment_protocol ~= 1 then
                 fail("Target release cannot retain equipment journal")
             end

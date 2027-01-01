@@ -91,8 +91,9 @@ for item, method in pairs(machines) do
     method.item = item
     placements[item .. method.state] = method
 end
-local function protected_machine(stack)
-    return machines[stack.name] and (stack.nbt ~= nil or stack.components ~= nil and
+local factory
+local function protected_machine(stack, d)
+    return machines[stack.name] and (not factory.matches_item(d or {}, stack.name, stack.nbt) or stack.components ~= nil and
         (type(stack.components) ~= "table" or next(stack.components) ~= nil))
 end
 for state in pairs(cubes) do placements[state] = {item = state, solid = true} end
@@ -226,7 +227,6 @@ for _, wood in ipairs({"dark_oak", "spruce", "stone_brick"}) do
             {slots = {1,2,3}, output = base .. "_slab", count = 6}}
     end
 end
-local factory
 local cargo = {}
 local building_cargo = {}
 for _, method in pairs(placements) do if not method.home then building_cargo[method.item] = true end end
@@ -318,7 +318,7 @@ local function demolition_valid(d)
         (crops[d.harvest] and (d.count > 8 or #d.reserved_slots > 0)) or
         (d.recipe ~= nil and (not recipes[d.recipe] or d.building or #d.reserved_slots > 0 or d.count > 128)) or
         (d.recipe == "wired_transfer" and not factory.valid_wire(d.wire, d.count, int)) or
-        not factory.valid_gear(d, int) or
+        not factory.valid_gear(d, int) or not factory.valid_fit(d) or
         (d.below ~= nil and (d.below ~= true or not d.recipe or d.wire or recipes[d.recipe].tool)) or
         (d.wire ~= nil and d.recipe ~= "wired_transfer") or
         (d.inspections ~= nil and (not d.building or d.delivery or not int(d.inspections, 1, d.count))) or
@@ -392,7 +392,7 @@ local function same_parameters(a, b)
             same_contents(a.demolition.gear, b.demolition.gear) and
             a.demolition.central == b.demolition.central and
             a.demolition.storage == b.demolition.storage and
-            a.demolition.bay == b.demolition.bay and
+            a.demolition.bay == b.demolition.bay and a.demolition.fitted == b.demolition.fitted and
             same_wire(a.demolition.wire, b.demolition.wire) and
             a.demolition.harvest == b.demolition.harvest and
             ((not a.demolition.delivery and not b.demolition.delivery) or
@@ -518,6 +518,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 (m.loading ~= nil and (not (m.parameters.demolition.building or m.parameters.demolition.harvest == factory.water)
                     or m.loading ~= true or m.route ~= "")))) or
             (m.filled ~= nil and not (m.parameters.demolition and m.parameters.demolition.harvest == factory.water and int(m.filled, 1, 16))) or
+            (m.fitted ~= nil and not (m.parameters.demolition and m.parameters.demolition.recipe == "fit_controller" and
+                type(m.fitted) == "string" and #m.fitted == 32 and m.fitted:match("^%x+$"))) or
             type(m.route) ~= "string" or
             #m.route > 16384 or m.route:find("[^NESWUD]") or
             type(m.cancel_requested) ~= "boolean" or type(m.last_scan_ms) ~= "number" then invalid() end
@@ -637,12 +639,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             (not method.heading or method.heading == s.location.heading)
     end
     local function workbench_slots()
-        local slots = {}
-        for i = 1, 16 do
-            local item = turtle.getItemDetail(i)
-            slots[i] = item and {item.name, item.count, item.nbt or ""} or false
-        end
-        return slots
+        return factory.workbench_slots(turtle)
     end
     local function slots_match(slots)
         if recipes[m.parameters.demolition.recipe].tool then
@@ -656,18 +653,13 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             if not ok then return false end
             return matches
         end
-        if type(slots) ~= "table" or #slots ~= 16 then return false end
-        for i, item in ipairs(workbench_slots()) do
-            local expected = slots[i]
-            if not item then
-                if expected ~= false then return false end
-            elseif type(expected) ~= "table" or item[1] ~= expected[1] or item[2] ~= expected[2] or
-                item[3] ~= expected[3] then return false end
-        end
-        return true
+        return same_contents(slots, workbench_slots())
     end
     local function finish_station(intent)
         if m.parameters.demolition.gear then m.gear = intent.expected end
+        if m.parameters.demolition.recipe == "fit_controller" and intent.next_stage == 2 and m.stage ~= 2 then
+            m.fitted = intent.expected[1][3]
+        end
         m.stage = intent.next_stage
         if intent.finished then m.cursor = m.cursor + 1 end
         m.unloaded = true
@@ -915,7 +907,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             request_home = m.state == "returning" and home_request and true or nil,
             return_remaining = m.state == "returning" and remaining or nil,
             demolition = m.parameters.demolition and m.parameters.demolition.digest,
-            delivered = m.delivered, unloaded = m.unloaded,
+            delivered = m.delivered, unloaded = m.unloaded, fitted = m.fitted,
             placement = copy(m.placement),
             plan_revision = m.plan_protocol == 1 and (m.coverage_plan and m.coverage_plan.revision or 0) or nil,
             navigation_index = m.navigation and m.navigation.scanning and m.navigation.index or nil,
@@ -964,6 +956,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 crop = m.parameters.demolition and crops[m.parameters.demolition.harvest] ~= nil,
                 rice = factory.needs_rice(m.parameters.demolition),
                 bay = m.parameters.demolition and m.parameters.demolition.bay,
+                fitting = factory.fitting(m.parameters.demolition),
                 equipment = factory.needs_equipment(m.parameters.demolition),
                 inspections = m.parameters.demolition and m.parameters.demolition.inspections,
                 storage = m.parameters.demolition and (m.parameters.demolition.storage or
@@ -1408,11 +1401,12 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         return true
     end
     local function supply(required, items, empty, fingerprints, supplies)
+        local d = m.parameters.demolition
         local chest = storage()
         if not chest then return end
         if m.parameters.demolition.storage then
             for _, stack in pairs(chest.list()) do
-                if protected_machine(stack) then self.pause("Protected machine in supply inventory"); return end
+                if protected_machine(stack, d) then self.pause("Protected machine in supply inventory"); return end
             end
         end
         -- A running machine can consume stock between trips. Charge it in one drop.
@@ -1454,7 +1448,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local minimum = delivery and delivery.port and (delivery.quantity - (delivery.initial or 0)) or 1
         local keep, extra
         for _, item in ipairs(items) do
-            if not keep and item.item == required and item.count >= minimum and not fingerprints[item.slot] then keep = item.slot
+            if not keep and item.item == required and item.count >= minimum and factory.matches_item(d, required, fingerprints[item.slot]) then keep = item.slot
             else extra = item end
         end
         if not keep then
@@ -1463,7 +1457,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 local stack = stacks[slot]
                 if stack then
                     first = first or stack
-                    if stack.name == required and stack.count >= minimum and not stack.nbt then available = slot; break end
+                    if stack.name == required and stack.count >= minimum and factory.matches_item(d, required, stack.nbt) then available = slot; break end
                     preceding = preceding + 1
                 end
             end
@@ -1614,7 +1608,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local input, amount = prior and prior.output or recipe.input, prior and prior.count or recipe.amount
         local operation = recipe[stage]
         if not operation then
-            if not slots[1] or slots[1][1] ~= input or slots[1][2] ~= amount or slots[1][3] ~= "" then
+            if not slots[1] or slots[1][1] ~= input or slots[1][2] ~= amount or slots[1][3] ~= (m.fitted or "") then
                 self.pause("Crafted output mismatch"); return
             end
             local r = recipe.remainder
@@ -1793,11 +1787,11 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 supply(required, items, empty, fingerprints, page.supplies); return
             end
             for _, item in ipairs(items) do
-                if item.item == required and not fingerprints[item.slot] then material = item; break end
+                if item.item == required and factory.matches_item(d, required, fingerprints[item.slot]) then material = item; break end
             end
             if material and machines[required] then
                 local stack = turtle.getItemDetail(material.slot)
-                if not stack or stack.name ~= required or stack.count ~= material.count or protected_machine(stack) then
+                if not stack or stack.name ~= required or stack.count ~= material.count or protected_machine(stack, d) then
                     self.pause("Verify plain machine stack"); return
                 end
             end

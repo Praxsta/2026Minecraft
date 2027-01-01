@@ -179,17 +179,22 @@ local rs_query
 local function stock_snapshot(side)
     local chest = peripheral.wrap(side)
     if not chest or not chest.list or not chest.size or not peripheral.hasType(side, "inventory") then return end
-    local size, used, items, kinds = chest.size(), 0, {}, 0
+    local size, used, items, kinds, tag = chest.size(), 0, {}, 0, nil
     if size > 4096 then return end
     for _, item in pairs(chest.list()) do
         used = used + 1
-        if not item.nbt then
+        local child = item.name == "computercraft:turtle_normal" and item.nbt and side ~= "back"
+        if child then
+            if tag or item.count ~= 1 then return end
+            tag = item.nbt
+        end
+        if not item.nbt or child then
             if not items[item.name] then kinds = kinds + 1 end
             if kinds > 64 then return end
             items[item.name] = (items[item.name] or 0) + item.count
         end
     end
-    return {side = side, size = size, free = size - used, items = items}
+    return {side = side, size = size, free = size - used, items = items, turtle_tag = tag}
 end
 local function snapshot()
     local x, y, z = gps.locate(2, false)
@@ -239,7 +244,9 @@ local function snapshot()
                 report.factory_protocol = 1
                 report.equipment_protocol = 1
                 report.rice_protocol = 1
-                if navigation.central_snapshot then report.central_protocol, report.storage_protocol, report.bay_protocol = 1, 1, 1 end
+                if navigation.central_snapshot then
+                    report.central_protocol, report.storage_protocol, report.bay_protocol, report.fitting_protocol = 1, 1, 1, 1
+                end
                 report.delivery_protocol = 1
                 report.building_cargo_protocol = 1
                 report.depot_slice_protocol = 1

@@ -1426,6 +1426,26 @@ end
 -- executor. The executor owns the lease, action intent and recovery cursor.
 local factory = {cargo = {}, recipes = {}, water = "minecraft:water[level=0]"}
 local controller = "advancedperipherals:chunk_controller"
+local child = "computercraft:turtle_normal"
+function factory.fitting(d)
+    return d and (d.recipe == "fit_controller" or d.fitted ~= nil)
+end
+function factory.valid_fit(d)
+    return (d.recipe ~= "fit_controller" or d.count == 1 and not d.below) and
+        (d.fitted == nil or d.bay and type(d.fitted) == "string" and #d.fitted == 32 and d.fitted:match("^%x+$"))
+end
+function factory.matches_item(d, name, tag)
+    if name == child then return tag == d.fitted end
+    return not tag
+end
+function factory.workbench_slots(turtle)
+    local slots = {}
+    for i = 1, 16 do
+        local item = turtle.getItemDetail(i)
+        slots[i] = item and {item.name, item.count, item.nbt or ""} or false
+    end
+    return slots
+end
 local upgrades = {equip_pickaxe = "minecraft:diamond_pickaxe", equip_scanner = "advancedperipherals:geo_scanner",
     equip_workbench = "minecraft:crafting_table", equip_controller = controller}
 local tools = {empty = true}
@@ -1657,9 +1677,22 @@ function factory.assemble(turtle, recipe, slots, stage, chest, perform, deposit,
     local expected = {}
     for i = 1, 16 do expected[i] = false end
     expected[1] = {recipe[1].output, recipe[1].count, ""}
+    if recipe == factory.recipes.fit_controller then expected[1][3] = false end
     local remainder = recipe.remainder
     if remainder then expected[remainder.slot] = {remainder.item, 1, ""} end
-    perform(1, "Crafted " .. recipe[1].output, 2, expected, function() return turtle.craft(1) end)
+    perform(1, "Crafted " .. recipe[1].output, 2, expected, function()
+        local ok, reason = turtle.craft(1)
+        -- Only a successful craft of the exact plain grid can establish a new component fingerprint.
+        if ok and recipe == factory.recipes.fit_controller then
+            local result = turtle.getItemDetail(1)
+            local tag = result and result.nbt
+            if type(tag) ~= "string" or #tag ~= 32 or not tag:match("^%x+$") then
+                return false, "Missing turtle upgrade fingerprint"
+            end
+            expected[1][3] = tag
+        end
+        return ok, reason
+    end)
 end
 local function factory_recipe(name, output, count, pattern, keys)
     local parts = {}
@@ -1701,6 +1734,8 @@ do
     grid("full_modem", cc.."wired_modem_full", "M")
     grid("computer_normal", cc.."computer_normal", "SSS" .. "SRS" .. "SPS")
     grid("turtle_normal", cc.."turtle_normal", "III" .. "ICI" .. "IHI")
+    k.X, k.Y = controller, child
+    grid("fit_controller", child, "XY")
     k.Y, k.K, k.V = mc.."ender_eye", mc.."stick", mc.."spruce_planks"
     grid("chunk_controller", controller, "IRIRYRIRI")
     grid("diamond_pickaxe", mc.."diamond_pickaxe", "DDD K  K ")
