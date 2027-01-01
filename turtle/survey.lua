@@ -259,7 +259,8 @@ local function valid_cargo(v, storage)
     end
     if (storage == true) ~= (not not machine) then return false end
     if v.initial ~= nil and v.port ~= "restock" and
-        (v.port or not v.pickup or not int(v.quantity, 1, 64) or not int(v.initial, v.quantity, 1728)) then return false end
+        (v.port or v.bench or not int(v.quantity, 1, 64) or (not v.pickup and v.initial ~= 0) or
+            (v.pickup and not int(v.initial, v.quantity, 1728))) then return false end
     if v.port == "restock" then
         return point(v.target) and v.target.state == "sophisticatedstorage:diamond_chest" and
             not v.pickup and (cubes[v.item] or cargo[v.item]) and int(v.quantity, 1, 64) and
@@ -278,6 +279,11 @@ local samples = {["minecraft:sand"]=true, ["minecraft:tuff"]=true, ["minecraft:a
     ["minecraft:moss_block"]=true, ["minecraft:blue_orchid"]=true}
 local soil = {["minecraft:farmland[moisture=7]"]=true, ["regions_unexplored:peat_farmland[moisture=7]"]=true}
 local ma = "mysticalagriculture:"
+local bed = ma.."inferium_farmland[moisture=0]"
+soil[bed] = true
+-- Install from below: occupying the planting cell would invalidate farmland.
+placements[bed] = {item = ma.."inferium_farmland", suffix = "Up", bed = true}
+placements[ma.."inferium_growth_accelerator"] = {item = ma.."inferium_growth_accelerator", suffix = "Up", bed = true}
 local hoe = "minecraft:stone_hoe"
 local till = {["minecraft:dirt"]=true, ["minecraft:grass_block[snowy=false]"]=true,
     ["regions_unexplored:peat_grass_block[snowy=false]"]=true}
@@ -352,6 +358,8 @@ local function demolition_valid(d)
         (d.harvest == factory.water and (d.count ~= 1 or #d.reserved_slots > 0)) or
         (crops[d.harvest] and (d.count > 8 or #d.reserved_slots > 0)) or
         (field(d) and d.count ~= 1) or
+        (d.recipe == "farm_bed" and d.count ~= 1) or
+        (d.bed ~= nil and (d.bed ~= true or not d.building or d.delivery or d.count ~= 1 or d.inspections)) or
         (d.recipe ~= nil and (not recipes[d.recipe] or d.building or #d.reserved_slots > 0 or d.count > 128)) or
         (d.recipe == "wired_transfer" and not factory.valid_wire(d.wire, d.count, int)) or
         not factory.valid_gear(d, int) or not factory.valid_fit(d) or
@@ -427,7 +435,7 @@ local function same_parameters(a, b)
             a.demolition.factory == b.demolition.factory and a.demolition.below == b.demolition.below and
             same_contents(a.demolition.gear, b.demolition.gear) and
             a.demolition.central == b.demolition.central and
-            a.demolition.storage == b.demolition.storage and
+            a.demolition.storage == b.demolition.storage and a.demolition.bed == b.demolition.bed and
             a.demolition.bay == b.demolition.bay and a.demolition.fitted == b.demolition.fitted and
             same_wire(a.demolition.wire, b.demolition.wire) and
             a.demolition.harvest == b.demolition.harvest and
@@ -669,6 +677,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local target = intent.target
         local method = target and placements[target.state]
         return method and m.parameters.demolition and m.parameters.demolition.building and
+            method.bed == m.parameters.demolition.bed and
             (not method.home or m.parameters.demolition.bay) and
             (not machines[method.item] or m.parameters.demolition.storage and intent.scan_index == m.cursor) and
             not target.inspect and m.cursor >= (m.parameters.demolition.inspections or 0) and
@@ -692,7 +701,13 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             if not ok then return false end
             return matches
         end
-        return same_contents(slots, workbench_slots())
+        local actual = workbench_slots()
+        local r = recipes[m.parameters.demolition.recipe].remainder
+        if r and r.damage and slots[r.slot] and slots[r.slot][3] == r.damage then
+            if not hoe_at(turtle, r.slot, r.damage) then return false end
+            actual[r.slot][3] = r.damage
+        end
+        return same_contents(slots, actual)
     end
     local function finish_station(intent)
         if m.parameters.demolition.gear then m.gear = intent.expected end
@@ -1021,6 +1036,10 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 agriculture = factory.agriculture(m.parameters.demolition),
                 field = field(m.parameters.demolition) ~= nil or (m.parameters.demolition and m.parameters.demolition.recipe == "farm_hoe"),
                 peat = field(m.parameters.demolition) and m.parameters.demolition.harvest:match("^regions_unexplored:peat_") ~= nil,
+                bed = m.parameters.demolition and (m.parameters.demolition.bed or
+                    m.parameters.demolition.harvest == bed or m.parameters.demolition.recipe == "farm_bed"),
+                empty_depot = m.parameters.demolition and m.parameters.demolition.delivery and
+                    not m.parameters.demolition.delivery.port and m.parameters.demolition.delivery.initial == 0,
                 bay = m.parameters.demolition and m.parameters.demolition.bay,
                 fitting = factory.fitting(m.parameters.demolition),
                 equipment = factory.needs_equipment(m.parameters.demolition),
@@ -1657,6 +1676,9 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             self.pause("Supply inventory empty; Return to restore stacks"); return
         end
         if recipe.components and stage < 2 then
+            if d.recipe == "farm_bed" and slots[3] and not hoe_at(turtle, 3, 0) then
+                self.pause("Need one fresh stone hoe"); return
+            end
             factory.assemble(turtle, recipe, slots, stage, chest, perform, deposit, self.pause)
             return
         end
@@ -1705,7 +1727,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             local r = recipe.remainder
             if r and slots[r.slot] then
                 local item = slots[r.slot]
-                if item[1] ~= r.item or item[2] ~= 1 or item[3] ~= "" then self.pause("Unexpected craft remainder"); return end
+                if item[1] ~= r.item or item[2] ~= 1 or (r.damage and not hoe_at(turtle, r.slot, r.damage)) or
+                    (not r.damage and item[3] ~= "") then self.pause("Unexpected craft remainder"); return end
                 deposit(r.slot, false); return
             end
             for i = 2, 16 do if slots[i] then self.pause("Unexpected remaining components"); return end end
@@ -1868,7 +1891,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             if d.bay then method = factory.bay_method(m.cursor, target, m.parameters.bounds)
             elseif method and method.home then method = nil end
             if checking and soils[target.state] then method = {} end
-            if not method or machines[method.item] and (not d.storage or checking or control.retry_index) then
+            if not method or method.bed ~= d.bed or machines[method.item] and (not d.storage or checking or control.retry_index) then
                 self.pause("Unsupported placement; review build"); return
             end
             if (method.plant and (d.inspections ~= 4 or d.count ~= 8 or not soils[target.floor])) or
@@ -1972,7 +1995,10 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             if method.heading and d.delivery.port and turn(method.heading) then return end
             local stock, lit, leading = depot_count(d.delivery)
             local expected = d.delivery.pickup and d.delivery.initial or d.delivery.quantity
-            if method.service then
+            if not d.delivery.port and d.delivery.initial == 0 and
+                (stock ~= 0 or not material or material.count < d.delivery.quantity) then
+                self.pause("Need an empty exchange and one complete cargo stack"); return
+            elseif method.service then
                 if stock ~= d.delivery.initial or not material or material.count < d.delivery.quantity - stock then
                     self.pause("Verify supply chest, first stack and vacant source slot"); return
                 end
@@ -2024,7 +2050,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local found, block = turtle["inspect" .. suffix]()
         local at = target.x .. "," .. target.y .. "," .. target.z
         if d.building then
-            if found and (machines[method.item] or d.bay) then
+            if found and (machines[method.item] or d.bay or d.bed) then
                 self.pause("Machine site occupied at " .. at)
             elseif found and matches_build(block, target.state) then
                 local lease = runner.take(remote, m.steps)

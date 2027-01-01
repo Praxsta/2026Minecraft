@@ -1679,7 +1679,7 @@ function factory.assemble(turtle, recipe, slots, stage, chest, perform, deposit,
     expected[1] = {recipe[1].output, recipe[1].count, ""}
     if recipe == factory.recipes.fit_controller then expected[1][3] = false end
     local remainder = recipe.remainder
-    if remainder then expected[remainder.slot] = {remainder.item, 1, ""} end
+    if remainder then expected[remainder.slot] = {remainder.item, 1, remainder.damage or ""} end
     perform(1, "Crafted " .. recipe[1].output, 2, expected, function()
         local ok, reason = turtle.craft(1)
         -- Only a successful craft of the exact plain grid can establish a new component fingerprint.
@@ -1793,6 +1793,9 @@ do
     agriculture("gem", farm.G, " P PDP P ")
     agriculture("infuse", farm.I, "GEE")
     agriculture("growth", ma.."inferium_growth_accelerator", "ESESISESE", 3)
+    farm.H, farm.T = mc.."stone_hoe", mc.."dirt"
+    agriculture("bed", ma.."inferium_farmland", "TEH")
+    factory.recipes.farm_bed.remainder = {slot = 3, item = farm.H, damage = 1}
     agriculture("powder", farm.B, "R", 2)
     agriculture("eye", mc.."ender_eye", "AB")
     agriculture("eyes", mc.."ender_eye", "MMMMFMMMM", 3)

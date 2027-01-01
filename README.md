@@ -215,6 +215,17 @@ grass and moisture-7 peat farmland. Re-survey after tilling before planting.
 For plain, crowded 27-slot homes, `stock.accessible` reports the first stack
 of each material within the first 16 occupied slots when the upload fits.
 It is a subset of stock, not additional supply.
+
+`bed_protocol:1` supports crafting Inferium farmland from dirt, one essence
+and a fresh stone hoe. Verify one damage on the returned tool even during
+recovery. Install the farmland and accelerator individually from below,
+then resurvey before planting. Dry Inferium farmland is stable in this pack.
+Peat grass did not respond to a hoe through an air gap; use the crafted bed
+instead of repeating the failed interaction.
+
+`empty_depot_protocol:1` accepts an ordinary chest deposit with `initial:0`.
+Verify the single chest is actually empty and the whole approved quantity
+is in one stack before dropping anything. Never top up an unexpected balance.
 Till only the inspected dirt or grass block from above a gap, measuring one
 point of damage to a fresh hoe. Return the tool; resurvey to prove hydration.
 Plant one plain Inferium seed from home above surveyed hydrated farmland.
