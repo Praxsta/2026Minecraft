@@ -1424,7 +1424,31 @@ end
 
 -- Keep the bounded factory catalogue and peripheral checks outside the survey
 -- executor. The executor owns the lease, action intent and recovery cursor.
-local factory = {cargo = {}, recipes = {}, water = "minecraft:water[level=0]"}
+local factory = {cargo = {}, warehouse = {}, recipes = {}, water = "minecraft:water[level=0]"}
+for mod, names in pairs({
+    minecraft = "apple birch_sapling charcoal dark_oak_sapling dripstone_block flint gravel iron_bars iron_nugget lapis_lazuli smooth_basalt spruce_sapling",
+    actuallyadditions = "black_quartz flax_seeds rice_seeds",
+    advancedperipherals = "peripheral_casing",
+    alltheores = "cinnabar fluorite peridot raw_aluminum raw_iridium raw_lead raw_nickel raw_osmium raw_silver raw_tin raw_uranium raw_zinc ruby salt sulfur",
+    astralsorcery = "marble_raw",
+    biomeswevegone = "yellow_birch_sapling",
+    create = "ochrum veridium",
+    evilcraft = "dark_gem",
+    forbidden_arcanus = "arcane_crystal darkstone rune",
+    immersiveengineering = "seed",
+    modern_industrialization = "monazite_dust raw_antimony raw_tungsten",
+    pamhc2trees = "pampinenut",
+    powah = "uraninite_raw",
+    regions_unexplored = "argillite blackwood_log blackwood_sapling blue_bioshroom corpse_flower peat_dirt",
+    rootsclassic = "blackcurrant elderberry nightshade old_root redcurrant whitecurrant",
+    silentgear = "bort",
+    silentgems = "alexandrite aquamarine chaos_essence garnet topaz",
+    sushigocrafting = "soy_seeds wasabi_seeds",
+    theurgy = "sal_ammoniac_crystal",
+    xycraft_world = "xychorium_gem_blue xychorium_gem_dark xychorium_gem_green xychorium_gem_red"
+}) do
+    for name in names:gmatch("%S+") do factory.warehouse[mod .. ":" .. name] = true end
+end
 local controller = "advancedperipherals:chunk_controller"
 local child = "computercraft:turtle_normal"
 function factory.fitting(d)

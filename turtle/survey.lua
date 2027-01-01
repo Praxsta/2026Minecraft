@@ -245,6 +245,8 @@ local ports = {
         items = {"stone","smooth_stone","glass","copper_ingot","iron_ingot","brick","cracked_stone_bricks","charcoal"}}
 }
 local function valid_cargo(v, storage)
+    if v.warehouse ~= nil and (v.warehouse ~= true or not factory.warehouse[v.item] or
+        v.initial == nil or v.port or v.bench or storage) then return false end
     if v.merge ~= nil and (v.merge ~= true or not v.pickup or not v.initial or v.port or v.bench or storage or
         not int(v.quantity, 2, 64)) then return false end
     if v.item == "minecraft:crafting_table" then
@@ -278,7 +280,7 @@ local function valid_cargo(v, storage)
     end
     if not point(v.target) or not placements[v.target.state] then return false end
     local item = placements[v.target.state].item
-    if not v.port then return item == "minecraft:chest" and (building_cargo[v.item] or cargo[v.item] or factory.cargo[v.item]) end
+    if not v.port then return item == "minecraft:chest" and (v.warehouse or building_cargo[v.item] or cargo[v.item] or factory.cargo[v.item]) end
     if item ~= "minecraft:furnace" or not ports[v.port] or not int(v.quantity, 1, 64) or
         (v.port == "output") ~= (v.pickup == true) then return false end
     if factory.firing[v.port] and factory.firing[v.port][v.item] then return true end
@@ -477,6 +479,7 @@ local function same_parameters(a, b)
                 a.demolition.delivery.quantity == b.demolition.delivery.quantity and
                 a.demolition.delivery.pickup == b.demolition.delivery.pickup and
                 a.demolition.delivery.merge == b.demolition.delivery.merge and
+                a.demolition.delivery.warehouse == b.demolition.delivery.warehouse and
                 a.demolition.delivery.port == b.demolition.delivery.port and
                 a.demolition.delivery.initial == b.demolition.delivery.initial and
                 a.demolition.delivery.vacant == b.demolition.delivery.vacant and
@@ -1115,6 +1118,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 workbench_freight = m.parameters.demolition and m.parameters.demolition.delivery and
                     m.parameters.demolition.delivery.item == "minecraft:crafting_table",
                 depot_merge = m.parameters.demolition and m.parameters.demolition.delivery and m.parameters.demolition.delivery.merge,
+                warehouse = m.parameters.demolition and m.parameters.demolition.delivery and m.parameters.demolition.delivery.warehouse,
                 bay = m.parameters.demolition and m.parameters.demolition.bay,
                 fitting = factory.fitting(m.parameters.demolition),
                 equipment = factory.needs_equipment(m.parameters.demolition),
@@ -2083,6 +2087,10 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             if method.heading and d.delivery.port and turn(method.heading) then return end
             local stock, lit, leading, counts = depot_count(d.delivery)
             local expected = d.delivery.pickup and d.delivery.initial or d.delivery.quantity
+            if d.delivery.warehouse and not d.delivery.pickup and
+                (not material or material.count + turtle.getItemSpace(material.slot) ~= 64) then
+                self.pause("Use a plain warehouse stack of up to 64"); return
+            end
             if not d.delivery.port and d.delivery.initial == 0 and
                 (stock ~= 0 or not material or material.count < d.delivery.quantity) then
                 self.pause("Need an empty exchange and one complete cargo stack"); return

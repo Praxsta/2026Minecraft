@@ -49,7 +49,8 @@ function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"
     survey_protocol: 1, demolition_protocol: 1, building_protocol: 1, support_protocol: 1, factory_protocol: 1,
     direct_protocol: 1, central_protocol: 1, storage_protocol: 1, bay_protocol: 1, equipment_protocol: 1, fitting_protocol: 1,
     crop_protocol: 1, rice_protocol: 1, agriculture_protocol: 1, field_protocol: 1, peat_protocol: 1, bed_protocol: 1,
-    empty_depot_protocol: 1, depot_topup_protocol: 1, depot_merge_protocol: 1, workbench_freight_protocol: 1, update_manifest_protocol: 2,
+    empty_depot_protocol: 1, depot_topup_protocol: 1, depot_merge_protocol: 1, workbench_freight_protocol: 1,
+    warehouse_protocol: 1, update_manifest_protocol: 2,
     ...(bridgeVersion ? { legacy_bridge: bridgeVersion } : {}), files };
   let bridge;
   const bridgeContents = {};

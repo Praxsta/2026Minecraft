@@ -267,6 +267,7 @@ local function snapshot()
                 report.empty_depot_protocol = 1
                 report.depot_topup_protocol = 1
                 report.depot_merge_protocol = 1
+                report.warehouse_protocol = 1
                 report.workbench_freight_protocol = 1
                 if navigation.central_snapshot then
                     report.central_protocol, report.storage_protocol, report.bay_protocol, report.fitting_protocol = 1, 1, 1, 1

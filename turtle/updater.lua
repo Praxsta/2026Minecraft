@@ -352,6 +352,9 @@ function M.new(deps)
             if maintenance and maintenance.depot_merge and manifest.depot_merge_protocol ~= 1 then
                 fail("Target release cannot retain depot merge journal")
             end
+            if maintenance and maintenance.warehouse and manifest.warehouse_protocol ~= 1 then
+                fail("Target release cannot retain warehouse material journal")
+            end
             if maintenance and maintenance.workbench_freight and manifest.workbench_freight_protocol ~= 1 then
                 fail("Target release cannot retain workbench freight journal")
             end

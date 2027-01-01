@@ -212,6 +212,11 @@ single-material ordinary chest. The turtle can consolidate matching plain
 withdrawal. Every slot and empty cargo are verified. Cancellation can leave
 stacks combined but never authorises a second pickup.
 
+`warehouse_protocol:1` adds named plain mining, forestry and farm materials
+to measured single-chest freight only. `warehouse:true` requires an exact
+initial count. It does not permit additional recipes, building blocks,
+machine inputs, mixed inventories, tagged items or equipment.
+
 `agriculture_protocol:1` adds surveyed short grass collection (up to eight
 blocks, zero or one wheat seed per block), farm freight, and verified
 workbench grids for Inferium seeds, gemstones, accelerators, Blaze Powder,
