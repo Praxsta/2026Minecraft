@@ -1425,6 +1425,136 @@ end
 -- Keep the bounded factory catalogue and peripheral checks outside the survey
 -- executor. The executor owns the lease, action intent and recovery cursor.
 local factory = {cargo = {}, recipes = {}, water = "minecraft:water[level=0]"}
+local controller = "advancedperipherals:chunk_controller"
+local upgrades = {equip_pickaxe = "minecraft:diamond_pickaxe", equip_scanner = "advancedperipherals:geo_scanner",
+    equip_workbench = "minecraft:crafting_table", equip_controller = controller}
+local tools = {empty = true}
+function factory.below(turtle)
+    return setmetatable({suck = turtle.suckDown, drop = turtle.dropDown}, {__index = turtle})
+end
+function factory.needs_equipment(d)
+    if d and d.delivery then
+        local v = d.delivery
+        return v.item == "minecraft:ender_eye" or v.item == "minecraft:stick" or
+            v.bench and (v.bench["minecraft:ender_eye"] ~= nil or v.bench["minecraft:stick"] ~= nil)
+    end
+    return d and (d.below or upgrades[d.recipe] ~= nil or d.recipe == "diamond_pickaxe" or
+        d.recipe == "chunk_controller" or d.recipe == "crafting_table" or d.recipe == "dark_oak_workbench")
+end
+for name, item in pairs(upgrades) do
+    factory.recipes[name] = {tool = item}
+    tools[item] = true
+end
+function factory.gear(turtle, peripheral, slots, pool)
+    local side = pool and "front" or "bottom"
+    if peripheral.hasType and not peripheral.hasType(side, "minecraft:chest") then return end
+    local chest = peripheral.wrap(side)
+    if not chest or not chest.list or not chest.size or chest.size() ~= 27 then return end
+    local left, right = turtle.getEquippedLeft(), turtle.getEquippedRight()
+    if left and left.nbt or right and right.nbt then return end
+    local stock = {}
+    for _, v in pairs(chest.list()) do
+        if pool and (not tools[v.name] or v.name == controller) then return end
+        if v.nbt or v.name:match("^computercraft:turtle_") or v.name:match("^computercraft:computer_") then return end
+        stock[v.name] = (stock[v.name] or 0) + v.count
+    end
+    return {left = left and left.name or "empty", right = right and right.name or "empty", stock = stock, slots = slots}
+end
+function factory.side(a, b, target)
+    if not tools[a] or not tools[b] then return end
+    if target == controller then
+        if a == controller and b ~= controller then return "left" end
+        if b == controller and a ~= controller then return "right" end
+        if b == "empty" then return "right" end
+        if a == "empty" then return "left" end
+    elseif a == controller and b ~= controller then return "right"
+    elseif b == controller and a ~= controller then return "left" end
+end
+function factory.valid_gear(d, int)
+    local target, pin = upgrades[d.recipe], d.gear
+    if not target then return pin == nil end
+    return d.count == 1 and type(pin) == "table" and not d.delivery and not d.below and
+        (pin.pool == nil or pin.pool == true and target ~= controller and pin.slot == 0 and
+            pin.left ~= "empty" and pin.right ~= "empty") and
+        pin.left ~= target and pin.right ~= target and int(pin.slot, 0, 16) and
+        int(pin.count, pin.slot == 0 and 1 or 0, 1728) and factory.side(pin.left, pin.right, target)
+end
+function factory.prepare(turtle, peripheral, slots, m, control, action, pause, phase, runner, equal)
+    local target, pin = upgrades[m.parameters.demolition.recipe], m.parameters.demolition.gear
+    if m.cancel_requested and m.steps == 0 and pin.slot == 0 then
+        for _, item in ipairs(slots) do if item then pause("Check carried equipment before cancellation"); return end end
+        m.unloaded = true
+        phase("cancelled", "arrived", "No equipment changes made")
+        runner.stop()
+        return
+    end
+    local initial = factory.gear(turtle, peripheral, slots, pin.pool)
+    if not initial then pause("Check the single home chest and protected items"); return end
+    if m.steps > 0 and not equal(initial, m.gear) then pause("Equipment or home stock changed; reconcile"); return end
+    local side = factory.side(initial.left, initial.right, target)
+    if not side then pause("Check controller and tool slots"); return end
+    local done = initial.left == target or initial.right == target
+    local returning = m.cancel_requested or control.command == "return"
+    local held, free, first, occupied = nil, nil, nil, 0
+    for i, stack in ipairs(slots) do
+        if stack then
+            occupied = occupied + 1
+            if stack[3] ~= "" or stack[1]:match("^computercraft:") then pause("Protected cargo"); return end
+            first = first or i
+            if stack[1] == target and stack[2] == 1 then held = i end
+        else free = free or i end
+    end
+    if m.steps == 0 and (pin.left ~= initial.left or pin.right ~= initial.right or
+        pin.count ~= (initial.stock[target] or 0) or pin.slot ~= (held or 0) or occupied ~= (held and 1 or 0)) then
+        pause("Equipment, cargo or supply changed before preparation"); return
+    end
+    local expected = copy(initial)
+    local function perform(slot, desc, run, finished)
+        if not turtle.select(slot) then pause("Cannot select tool slot"); return end
+        action("station", copy(m.home), "", run, {initial = initial, expected = expected,
+            description = desc, next_stage = 0, finished = finished})
+    end
+    if done or returning then
+        if first then
+            local item, count = slots[first][1], slots[first][2]
+            expected.stock[item] = (initial.stock[item] or 0) + count
+            expected.slots[first] = false
+            local drop = pin.pool and turtle.drop or turtle.dropDown
+            perform(first, "Return " .. item, function() return drop(count) end)
+        elseif done and m.cursor ~= 1 then pause("Tool changed outside the approved swap")
+        else
+            m.unloaded = true
+            if done or m.cancel_requested then m.gear = nil end
+            phase(m.cancel_requested and "cancelled" or (done and "completed" or "paused"), "arrived",
+                done and "Equipment verified" or "Tool returned")
+            runner.stop()
+        end
+        return
+    end
+    if m.cursor ~= 0 then pause("Equipped tool changed"); return end
+    if held then
+        expected[side] = target
+        expected.slots[held] = initial[side] ~= "empty" and {initial[side], 1, ""} or false
+        perform(held, "Equip " .. target, side == "left" and turtle.equipLeft or turtle.equipRight, true)
+        return
+    end
+    if not free or not initial.stock[target] then pause("Tool missing or beyond 16 stacks; return supplies"); return end
+    local items = peripheral.wrap(pin.pool and "front" or "bottom").list()
+    for i = 1, 27 do
+        local stack = items[i]
+        if stack then
+            if stack.nbt or stack.name:match("^computercraft:") then pause("Protected home stack"); return end
+            local count = stack.name == target and 1 or stack.count
+            expected.slots[free] = {stack.name, count, ""}
+            local left = (initial.stock[stack.name] or 0) - count
+            expected.stock[stack.name] = left > 0 and left or nil
+            local suck = pin.pool and turtle.suck or turtle.suckDown
+            perform(free, "Stage " .. stack.name, function() return suck(count) end)
+            return
+        end
+    end
+    pause("Home inventory changed")
+end
 function factory.bay_method(cursor, target, bounds)
     if cursor == 0 and target.state == "minecraft:chest[facing=north,type=single,waterlogged=false]" and
         target.x == bounds.min.x and target.y == bounds.min.y and target.z == bounds.min.z then
@@ -1541,7 +1671,7 @@ end
 do
     local mc, cc, rs = "minecraft:", "computercraft:", "refinedstorage:"
     for _, item in ipairs({"redstone","iron_ingot","copper_ingot","gold_ingot","diamond","quartz",
-        "slime_ball","string","glowstone_dust","raw_gold"}) do factory.cargo[mc .. item] = true end
+        "slime_ball","string","glowstone_dust","raw_gold","stick","ender_eye"}) do factory.cargo[mc .. item] = true end
     factory.firing = {input = {[mc.."raw_gold"]=true, [mc.."quartz"]=true}, output = {[mc.."gold_ingot"]=true, [rs.."silicon"]=true}}
     for _, tier in ipairs({"basic","improved","advanced"}) do
         factory.firing.input[rs.."raw_"..tier.."_processor"] = true
@@ -1561,6 +1691,12 @@ do
     grid("full_modem", cc.."wired_modem_full", "M")
     grid("computer_normal", cc.."computer_normal", "SSS" .. "SRS" .. "SPS")
     grid("turtle_normal", cc.."turtle_normal", "III" .. "ICI" .. "IHI")
+    k.Y, k.K, k.V = mc.."ender_eye", mc.."stick", mc.."spruce_planks"
+    grid("chunk_controller", controller, "IRIRYRIRI")
+    grid("diamond_pickaxe", mc.."diamond_pickaxe", "DDD K  K ")
+    grid("crafting_table", mc.."crafting_table", "VV VV")
+    k.Z = mc.."dark_oak_planks"
+    grid("dark_oak_workbench", mc.."crafting_table", "ZZ ZZ")
     grid("pane_set", mc.."glass_pane", "GGGGGG", 16)
     k.N = mc.."iron_nugget"
     grid("pack_iron", mc.."iron_ingot", "NNNNNNNNN")
@@ -1598,6 +1734,31 @@ local function endpoint(name, kind)
 end
 local function bridge(name) return name == "top" or endpoint(name, "rs_bridge_") end
 local function side(name) return name == "front" or name == "back" end
+function factory.valid_wire(v, count, int)
+    if type(v) == "table" and v.moves then return factory.valid(v.moves, count, int, v.direct, v.central) end
+    if type(v) == "table" and (v.direct ~= nil or v.central ~= nil) then return false end
+    if count ~= 1 then return false end
+    local function chest(name)
+        return type(name) == "string" and #name <= 26 and name:match("^minecraft:chest_%d+$")
+    end
+    return type(v) == "table" and chest(v.from) and chest(v.to) and v.from ~= v.to and
+        int(v.sourceSlot, 1, 27) and int(v.destinationSlot, 1, 27) and int(v.initial, 1, 64) and
+        int(v.quantity, 1, v.initial) and type(v.item) == "string" and #v.item <= 128 and
+        v.item:match("^[a-z0-9_.%-]+:[a-z0-9_./%-]+$")
+end
+function factory.wire_matches(peripheral, v, cursor, moved)
+    local modem = factory.network(peripheral, v)
+    if v.moves then return factory.matches(modem, v.moves[cursor + 1], moved) end
+    if not modem or not modem.callRemote or not modem.isPresentRemote or
+        not modem.isPresentRemote(v.from) or not modem.isPresentRemote(v.to) then return false end
+    local function matches(name, slot, count)
+        if modem.callRemote(name, "size") ~= 27 then return false end
+        local item = modem.callRemote(name, "list")[slot]
+        if count == 0 then return not item end
+        return item and not item.nbt and item.name == v.item and item.count == count
+    end
+    return matches(v.from, v.sourceSlot, v.initial - moved) and matches(v.to, v.destinationSlot, moved)
+end
 function factory.network(peripheral, wire)
     if not wire.direct then return peripheral.wrap("top") end
     return {

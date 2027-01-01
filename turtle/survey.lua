@@ -290,18 +290,6 @@ local function crop_drops(state, before, _, after)
     end
     return int(after[crop[1]], crop[2], crop[3]) and int(after[seeds], 1, 2)
 end
-local function valid_wire(v, count)
-    if type(v) == "table" and v.moves then return factory.valid(v.moves, count, int, v.direct, v.central) end
-    if type(v) == "table" and (v.direct ~= nil or v.central ~= nil) then return false end
-    if count ~= 1 then return false end
-    local function chest(name)
-        return type(name) == "string" and #name <= 26 and name:match("^minecraft:chest_%d+$")
-    end
-    return type(v) == "table" and chest(v.from) and chest(v.to) and v.from ~= v.to and
-        int(v.sourceSlot, 1, 27) and int(v.destinationSlot, 1, 27) and int(v.initial, 1, 64) and
-        int(v.quantity, 1, v.initial) and type(v.item) == "string" and #v.item <= 128 and
-        v.item:match("^[a-z0-9_.%-]+:[a-z0-9_./%-]+$")
-end
 local function same_contents(a, b)
     if a == b then return true end
     if type(a) ~= "table" or type(b) ~= "table" then return false end
@@ -329,7 +317,9 @@ local function demolition_valid(d)
         (d.harvest == factory.water and (d.count ~= 1 or #d.reserved_slots > 0)) or
         (crops[d.harvest] and (d.count > 8 or #d.reserved_slots > 0)) or
         (d.recipe ~= nil and (not recipes[d.recipe] or d.building or #d.reserved_slots > 0 or d.count > 128)) or
-        (d.recipe == "wired_transfer" and not valid_wire(d.wire, d.count)) or
+        (d.recipe == "wired_transfer" and not factory.valid_wire(d.wire, d.count, int)) or
+        not factory.valid_gear(d, int) or
+        (d.below ~= nil and (d.below ~= true or not d.recipe or d.wire or recipes[d.recipe].tool)) or
         (d.wire ~= nil and d.recipe ~= "wired_transfer") or
         (d.inspections ~= nil and (not d.building or d.delivery or not int(d.inspections, 1, d.count))) or
         (d.storage ~= nil and (not d.building or d.storage ~= true)) or
@@ -398,7 +388,8 @@ local function same_parameters(a, b)
         ((not a.demolition and not b.demolition) or (a.demolition and b.demolition and
             a.demolition.building == b.demolition.building and a.demolition.recipe == b.demolition.recipe and
             a.demolition.inspections == b.demolition.inspections and
-            a.demolition.factory == b.demolition.factory and
+            a.demolition.factory == b.demolition.factory and a.demolition.below == b.demolition.below and
+            same_contents(a.demolition.gear, b.demolition.gear) and
             a.demolition.central == b.demolition.central and
             a.demolition.storage == b.demolition.storage and
             a.demolition.bay == b.demolition.bay and
@@ -653,25 +644,15 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         end
         return slots
     end
-    local function wire_matches(v, moved)
-        local modem = factory.network(deps.peripheral, v)
-        if v.moves then return factory.matches(modem, v.moves[m.cursor + 1], moved) end
-        if not modem or not modem.callRemote or not modem.isPresentRemote or
-            not modem.isPresentRemote(v.from) or not modem.isPresentRemote(v.to) then return false end
-        local function matches(name, slot, count)
-            if modem.callRemote(name, "size") ~= 27 then return false end
-            local item = modem.callRemote(name, "list")[slot]
-            if count == 0 then return not item end
-            return item and not item.nbt and item.name == v.item and item.count == count
-        end
-        return matches(v.from, v.sourceSlot, v.initial - moved) and matches(v.to, v.destinationSlot, moved)
-    end
     local function slots_match(slots)
+        if recipes[m.parameters.demolition.recipe].tool then
+            return same_contents(slots, factory.gear(turtle, deps.peripheral, workbench_slots(), m.parameters.demolition.gear.pool))
+        end
         local v = m.parameters.demolition.wire
         if v then
             local step = v.moves and v.moves[m.cursor + 1] or v
             if type(slots) ~= "table" or (slots.moved ~= 0 and slots.moved ~= step.quantity) then return false end
-            local ok, matches = pcall(wire_matches, v, slots.moved)
+            local ok, matches = pcall(factory.wire_matches, deps.peripheral, v, m.cursor, slots.moved)
             if not ok then return false end
             return matches
         end
@@ -686,6 +667,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         return true
     end
     local function finish_station(intent)
+        if m.parameters.demolition.gear then m.gear = intent.expected end
         m.stage = intent.next_stage
         if intent.finished then m.cursor = m.cursor + 1 end
         m.unloaded = true
@@ -958,6 +940,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         if type(turtle.getEquippedLeft) ~= "function" or type(turtle.getEquippedRight) ~= "function" then return false end
         local a, b = turtle.getEquippedLeft(), turtle.getEquippedRight()
         a, b = a and a.name, b and b.name
+        local recipe = m.parameters.demolition and recipes[m.parameters.demolition.recipe]
+        if recipe and recipe.tool then return factory.side(a or "empty", b or "empty", recipe.tool) ~= nil end
         local tool = m.parameters.demolition and (m.parameters.demolition.recipe and "minecraft:crafting_table" or
             "minecraft:diamond_pickaxe") or "advancedperipherals:geo_scanner"
         return (a == tool and b == "advancedperipherals:chunk_controller") or
@@ -980,6 +964,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 crop = m.parameters.demolition and crops[m.parameters.demolition.harvest] ~= nil,
                 rice = factory.needs_rice(m.parameters.demolition),
                 bay = m.parameters.demolition and m.parameters.demolition.bay,
+                equipment = factory.needs_equipment(m.parameters.demolition),
                 inspections = m.parameters.demolition and m.parameters.demolition.inspections,
                 storage = m.parameters.demolition and (m.parameters.demolition.storage or
                     m.parameters.demolition.recipe == "pane_set" or m.parameters.demolition.recipe == "pack_iron" or
@@ -1512,11 +1497,16 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local d = m.parameters.demolition
         local recipe, stage = recipes[d.recipe], m.stage or 0
         if not same_home(s.location, m.home) or control.scan_count ~= d.count or m.route ~= "" or
-            not int(stage, 0, #recipe + 1) or not turtle.craft then
+            not int(stage, 0, #recipe + 1) or not recipe.tool and not turtle.craft then
             self.pause("Station or workbench mismatch"); return
         end
         if m.state == "paused" then phase("running", "", "Crafting resumed"); return end
-        local chest = deps.peripheral.wrap("front")
+        if recipe.tool then
+            factory.prepare(turtle, deps.peripheral, workbench_slots(), m, control, action, self.pause, phase, runner, same_contents)
+            return
+        end
+        local turtle = d.below and factory.below(turtle) or turtle
+        local chest = deps.peripheral.wrap(d.below and "bottom" or "front")
         if not chest or not chest.list or not chest.size or not (chest.pushItems or chest.pullItems) then
             self.pause("Face the verified supply inventory"); return
         end
@@ -2023,7 +2013,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 directive_revision = control.directive_revision, cancel_requested = false, last_scan_ms = -2000}
             if m.parameters.smart_pathing then m.navigation = {index = 0} end
             if m.parameters.demolition then
-                m.delivered, m.unloaded, m.prepared, m.unloading = 0, false, false, false
+                m.delivered, m.unloaded, m.prepared, m.unloading = 0, control.parameters.demolition.gear ~= nil and not inventory(), false, false
             end
             s.survey = m
             save()

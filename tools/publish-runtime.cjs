@@ -19,10 +19,18 @@ function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"
   for (const name of names) {
     const source = path.join(root, "turtle", name);
     const stat = fs.lstatSync(source);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > 131072) {
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > 262144) {
       throw new Error(`Invalid release file: ${name}`);
     }
-    const bytes = Buffer.from(fs.readFileSync(source, "utf8").replace(/\r\n/g, "\n"), "utf8");
+    let text = fs.readFileSync(source, "utf8").replace(/\r\n/g, "\n");
+    if (Buffer.byteLength(text) > 131072) throw new Error(`Invalid release file: ${name}`);
+    // Fit active, rollback and staged releases together on a 1 MB computer.
+    // Never change leading whitespace inside Lua multiline string literals.
+    if (["navigation.lua", "relay.lua"].includes(name)) {
+      if (/\[=*\[|\\(?:z|\n)/.test(text)) throw new Error(`Review multiline Lua before compacting ${name}`);
+      text = text.replace(/^(?: {4})+/gm, spaces => "\t".repeat(spaces.length / 4));
+    }
+    const bytes = Buffer.from(text, "utf8");
     total += bytes.length;
     contents[name] = bytes;
     files[name] = { bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
@@ -36,7 +44,8 @@ function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"
     fs.readFileSync(path.join(root, "turtle", "install.lua"), "utf8");
   const manifest = { schema_version: 1, version, published_at: publishedAt, minimum_launcher: 1,
     survey_protocol: 1, demolition_protocol: 1, building_protocol: 1, support_protocol: 1, factory_protocol: 1,
-    direct_protocol: 1, central_protocol: 1, storage_protocol: 1, bay_protocol: 1, crop_protocol: 1, rice_protocol: 1, update_manifest_protocol: 2,
+    direct_protocol: 1, central_protocol: 1, storage_protocol: 1, bay_protocol: 1, equipment_protocol: 1,
+    crop_protocol: 1, rice_protocol: 1, update_manifest_protocol: 2,
     ...(bridgeVersion ? { legacy_bridge: bridgeVersion } : {}), files };
   let bridge;
   const bridgeContents = {};

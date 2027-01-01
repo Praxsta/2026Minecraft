@@ -24,6 +24,20 @@ The server administrator must permit the Pages hostname and exact relay hostname
 in CC HTTP rules, retaining private-address and final wildcard denials.
 HTTPS needs no modem; GPS normally needs one and loaded GPS hosts.
 
+## Equipment at home
+
+An idle turtle can change between a diamond pickaxe, crafting table and Geo
+Scanner without removing its chunk controller. Approve the stationary exchange
+before starting the destination job. The tool can be the only carried item,
+in the single chest below, or in a registered, public, tool-only warehouse
+chest directly ahead. The displaced tool goes back to the source chest.
+Install a first controller only into an empty slot, while the area is loaded.
+Crafting turtles report the personal chest independently of the front workbench.
+
+When publishing, four-space indentation in navigation and relay is converted to
+tabs before hashing so the active, rollback and staged releases fit together.
+Multiline Lua literals in those files require publisher review.
+
 ## Managed mining
 
 The separately hosted CMS retains missions and coordinates the turtle through

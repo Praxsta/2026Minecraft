@@ -237,6 +237,7 @@ local function snapshot()
                 report.building_protocol = 1
                 report.support_protocol = 1
                 report.factory_protocol = 1
+                report.equipment_protocol = 1
                 report.rice_protocol = 1
                 if navigation.central_snapshot then report.central_protocol, report.storage_protocol, report.bay_protocol = 1, 1, 1 end
                 report.delivery_protocol = 1
@@ -280,6 +281,28 @@ local function snapshot()
             job = job and {id = job.id, state = job.state, elapsed_seconds = job.elapsed_seconds} or nil}
     if report.building_protocol and report.location and report.location.confidence ~= "uncertain" and
         peripheral and peripheral.wrap and peripheral.hasType and not navigation.survey_unfinished() then
+        if report.crafting_protocol then
+            local read, home = pcall(stock_snapshot, "bottom")
+            if not read then print("Home inventory unavailable: " .. tostring(home))
+            elseif home then report.home_stock = home end
+        elseif peripheral.hasType("front", "minecraft:chest") then
+            local read, front = pcall(stock_snapshot, "front")
+            if not read then print("Tool chest unavailable: " .. tostring(front))
+            elseif front and front.size == 27 and (front.items["minecraft:crafting_table"] or
+                front.items["minecraft:diamond_pickaxe"] or front.items["advancedperipherals:geo_scanner"]) then
+                report.tool_stock = front
+            end
+        end
+        if report.occupied_slots == 1 then
+            for slot = 1, 16 do
+                local item = turtle.getItemDetail(slot)
+                if item and not item.nbt and item.count == 1 and
+                    (item.name == "minecraft:diamond_pickaxe" or item.name == "minecraft:crafting_table" or
+                    item.name == "advancedperipherals:geo_scanner" or item.name == "advancedperipherals:chunk_controller") then
+                    report.carried_tool = {slot = slot, item = item.name}
+                end
+            end
+        end
         local ok, stock = pcall(stock_snapshot, report.crafting_protocol and "front" or "bottom")
         if not ok then print("Inventory unavailable: " .. tostring(stock))
         elseif stock then
@@ -316,6 +339,11 @@ local function snapshot()
                 end
             end
             local body = textutils.serializeJSON(payload)
+            if (report.home_stock or report.tool_stock) and #body + #config.token + #request.url + 512 > 4096 then
+                report.home_stock, report.tool_stock = nil, nil
+                print("Additional inventory exceeds exchange budget")
+                body = textutils.serializeJSON(payload)
+            end
             if report.rear_stock and #body + #config.token + #request.url + 512 > 4096 then
                 report.rear_stock = nil
                 print("Rear inventory exceeds exchange budget")
