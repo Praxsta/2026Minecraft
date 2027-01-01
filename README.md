@@ -239,6 +239,14 @@ test imports one item and exports it back; a separate approved deposit imports
 up to 64. Both use the existing leased transfer journal. Verify this layout
 on the installed pack before relying on it; a chest alone is not RS.
 
+`storage_protocol:1` supports surveyed placement of the copper power generator,
+controller, 1k block and bridge. Placement checks the unpowered block states;
+it does not certify power or activate storage. An active bridge can prioritize
+one requested plain item within its four measured balances and export up to
+one stack to the front chest. Both endpoint counts must match the approval.
+The same release adds `pane_set` (six glass) and `pack_iron` (nine nuggets).
+Keep a compatible release for paused installations, exports and these recipes.
+
 The shaped recipe extension also supports buckets, nuggets, copper blocks,
 clay blocks, flower pots, blackwood planks, and selected stairs and slabs.
 Mixed recipes collect two inputs separately, return staged extras and verify

@@ -175,6 +175,7 @@ local function survey_wire()
     return progress
 end
 
+local rs_query
 local function stock_snapshot(side)
     local chest = peripheral.wrap(side)
     if not chest or not chest.list or not chest.size or not peripheral.hasType(side, "inventory") then return end
@@ -235,7 +236,7 @@ local function snapshot()
                 report.building_protocol = 1
                 report.support_protocol = 1
                 report.factory_protocol = 1
-                if navigation.central_snapshot then report.central_protocol = 1 end
+                if navigation.central_snapshot then report.central_protocol, report.storage_protocol = 1, 1 end
                 report.delivery_protocol = 1
                 report.building_cargo_protocol = 1
                 report.depot_slice_protocol = 1
@@ -283,7 +284,7 @@ local function snapshot()
             payload.report.stock = stock
             if report.central_protocol and report.direct_protocol and stock.size == 27 and peripheral.hasType("front", "minecraft:chest") and
                 peripheral.hasType("top", "rs_bridge") then
-                local read, status = pcall(navigation.central_snapshot, stock)
+                local read, status = pcall(navigation.central_snapshot, stock, rs_query)
                 if read then report.rs_network = status
                 else print("RS Bridge unavailable: " .. tostring(status)) end
             end
@@ -459,6 +460,7 @@ repeat
         end
         delay, wait = 10, 10
     elseif result then
+        rs_query = result.rs_query
         delay = 1
         wait = delay
         print(os.date("!%H:%M:%S") .. " relay connected")

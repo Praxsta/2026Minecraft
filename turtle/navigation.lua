@@ -1465,6 +1465,9 @@ do
     grid("full_modem", cc.."wired_modem_full", "M")
     grid("computer_normal", cc.."computer_normal", "SSS" .. "SRS" .. "SPS")
     grid("turtle_normal", cc.."turtle_normal", "III" .. "ICI" .. "IHI")
+    grid("pane_set", mc.."glass_pane", "GGGGGG", 16)
+    k.N = mc.."iron_nugget"
+    grid("pack_iron", mc.."iron_ingot", "NNNNNNNNN")
     grid("redstone_block", mc.."redstone_block", "RRRRRRRRR")
     grid("iron_bars", mc.."iron_bars", "IIIIII", 16)
     grid("power_generator", "generatorgalore:copper_generator", "UUU" .. "UFU" .. "UBU")
@@ -1511,6 +1514,7 @@ function factory.valid(moves, count, int, direct, central)
             not int(v.initial, v.quantity, bridge(v.from) and 2147483647 or 1728) or
             not int(v.before, 0, (bridge(v.to) and 2147483647 or 1728) - v.quantity) or
             not (central and (i == 1 and v.from == "front" and v.to == "top" or
+                count == 1 and v.from == "top" and v.to == "front" or
                 i == 2 and v.from == "top" and v.to == "front" and v.quantity == 1 and moves[1].quantity == 1 and
                 v.item == moves[1].item and v.initial == moves[1].before + 1 and v.before == moves[1].initial - 1) or
                 not central and direct == true and side(v.from) and side(v.to) or direct == nil and
@@ -1641,20 +1645,24 @@ function M.new(deps)
         else stop("Interrupted action; position/inventory uncertain. Operator calibration required") end
     end
     local self = {}
-    function self.central_snapshot(stock)
+    function self.central_snapshot(stock, query)
         local modem = factory.network(deps.peripheral, {direct = true, central = true})
         local status = powered(modem)
         if not status then return end
         local checked = 0
-        for item in pairs(stock.items) do
-            if item:match("^minecraft:[a-z0-9_]+$") and #item <= 90 then
+        local function measure(item)
+            if type(item) == "string" and item:match("^minecraft:[a-z0-9_]+$") and #item <= 90 then
                 local amount = balance(modem, "top", item)
                 if type(amount) == "number" and amount >= 0 and amount <= 2147483647 and amount % 1 == 0 then
                     status.balances[item] = amount
                 end
                 checked = checked + 1
-                if checked == 4 then break end
             end
+        end
+        measure(query)
+        for item in pairs(stock.items) do
+            if item ~= query then measure(item) end
+            if checked == 4 then break end
         end
         return status
     end

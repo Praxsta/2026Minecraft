@@ -243,10 +243,16 @@ function M.new(deps)
         end
         return checkpoint
     end
+    local function confirm()
+        if journal.phase == "confirmed" and not dirty then return end
+        journal.phase, dirty = "confirmed", true
+        save()
+        dirty = false
+    end
     function client.apply(remote, status, now, busy, maintenance)
         if status == "superseded" and journal and
             (journal.phase == "failed" or journal.phase == "resumed" or journal.phase == "confirmed") then
-            journal.phase = "confirmed"; save()
+            confirm()
         end
         if remote == nil or remote == textutils.json_null then return false end
         if type(remote) ~= "table" or not uuid(remote.id) or not M.version(remote.version) or
@@ -261,7 +267,7 @@ function M.new(deps)
             end
             if remote.state == "completed" or remote.state == "failed" or remote.state == "expired" then
                 if remote.state == "completed" and journal.phase == "resumed" then M.prune(deps.hash) end
-                journal.phase = "confirmed"; save(); return false
+                confirm(); return false
             end
             if journal.phase ~= "prepared" then return false end
         else
@@ -306,6 +312,9 @@ function M.new(deps)
             end
             if maintenance and maintenance.central and manifest.central_protocol ~= 1 then
                 fail("Target release cannot retain central storage journal")
+            end
+            if maintenance and maintenance.storage and manifest.storage_protocol ~= 1 then
+                fail("Target release cannot retain storage machine or export journal")
             end
             if maintenance and maintenance.demolition and manifest.demolition_protocol ~= 1 then
                 fail("Target release cannot retain demolition journal")

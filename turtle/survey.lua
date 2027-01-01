@@ -79,6 +79,21 @@ mangrove_planks bamboo_planks crimson_planks warped_planks
 ]]):gmatch("%S+") do cubes["minecraft:" .. name] = true end
 
 local placements = {}
+-- CC looks down onto the bench. AP uses the opposite (up) as front and the turtle heading as top.
+local machines = {
+    ["advancedperipherals:rs_bridge"] = {state = "[orientation=up_north]", heading = "north", floor = true, bench = true},
+    ["refinedstorage:controller"] = {state = "[energy_type=off]"},
+    ["refinedstorage:1k_storage_block"] = {state = ""},
+    ["generatorgalore:copper_generator"] = {state = "[facing=north,lit=false]", heading = "south"}
+}
+for item, method in pairs(machines) do
+    method.item = item
+    placements[item .. method.state] = method
+end
+local function protected_machine(stack)
+    return machines[stack.name] and (stack.nbt ~= nil or stack.components ~= nil and
+        (type(stack.components) ~= "table" or next(stack.components) ~= nil))
+end
 for state in pairs(cubes) do placements[state] = {item = state, solid = true} end
 for _, wood in ipairs({"oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "cherry", "mangrove"}) do
     for _, prefix in ipairs({"", "stripped_"}) do
@@ -230,17 +245,20 @@ local ports = {
     output = {side = "top", suffix = "Up", slot = 3,
         items = {"stone","smooth_stone","glass","copper_ingot","iron_ingot","brick","cracked_stone_bricks","charcoal"}}
 }
-local function valid_cargo(v)
+local function valid_cargo(v, storage)
+    local machine = machines[v.item]
     if v.bench ~= nil then
         if type(v.bench) ~= "table" or v.port or v.pickup or not int(v.quantity, 1, 64) then return false end
         local n = 0
         for item, count in pairs(v.bench) do
+            machine = machine or machines[item]
             if item == v.item or not (cargo[item] or building_cargo[item] or factory.cargo[item]) or
                 not int(count, 1, 64) then return false end
             n = n + 1
         end
         if n == 0 or n > 8 then return false end
     end
+    if (storage == true) ~= (not not machine) then return false end
     if v.initial ~= nil and v.port ~= "restock" and
         (v.port or not v.pickup or not int(v.quantity, 1, 64) or not int(v.initial, v.quantity, 1728)) then return false end
     if v.port == "restock" then
@@ -287,7 +305,7 @@ end
 local function demolition_valid(d)
     if type(d) == "table" and d.delivery ~= nil then
         local v = d.delivery
-        if not d.building or d.count ~= 1 or type(v) ~= "table" or not valid_cargo(v) or
+        if not d.building or d.count ~= 1 or type(v) ~= "table" or not valid_cargo(v, d.storage) or
             (v.pickup ~= nil and (v.pickup ~= true or not int(v.quantity, 1, 64))) or
             not int(v.quantity, 1, 1728) then return false end
     end
@@ -299,6 +317,7 @@ local function demolition_valid(d)
         (d.recipe == "wired_transfer" and not valid_wire(d.wire, d.count)) or
         (d.wire ~= nil and d.recipe ~= "wired_transfer") or
         (d.inspections ~= nil and (not d.building or d.delivery or not int(d.inspections, 1, d.count))) or
+        (d.storage ~= nil and (not d.building or d.storage ~= true)) or
         (d.building ~= nil and (d.building ~= true or #d.reserved_slots ~= 0)) then return false end
     local needs_factory = factory.recipes[d.recipe] or d.wire and d.wire.moves or
         d.delivery and (d.delivery.bench or factory.cargo[d.delivery.item])
@@ -365,6 +384,7 @@ local function same_parameters(a, b)
             a.demolition.inspections == b.demolition.inspections and
             a.demolition.factory == b.demolition.factory and
             a.demolition.central == b.demolition.central and
+            a.demolition.storage == b.demolition.storage and
             same_wire(a.demolition.wire, b.demolition.wire) and
             a.demolition.harvest == b.demolition.harvest and
             ((not a.demolition.delivery and not b.demolition.delivery) or
@@ -598,6 +618,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local target = intent.target
         local method = target and placements[target.state]
         return method and m.parameters.demolition and m.parameters.demolition.building and
+            (not machines[method.item] or m.parameters.demolition.storage and intent.scan_index == m.cursor) and
             not target.inspect and m.cursor >= (m.parameters.demolition.inspections or 0) and
             (not method.plant or (m.parameters.demolition.inspections == 4 and soils[target.floor])) and
             inside(target, m.parameters.bounds) and int(intent.slot, 1, 16) and int(intent.count, 1, 64) and
@@ -695,7 +716,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         for index = 1, 27 do
             local item = stacks[index]
             if item then
-                if item.nbt then return nil end
+                if item.nbt or protected_machine(item) then return nil end
                 if item.name == v.item then
                     first = first or item.count
                     count = count + item.count
@@ -833,6 +854,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                         (found == false and block == "No block to inspect" and remaining == intent.count)) then
                         return false, "Reconcile interrupted placement and material slot before recovery"
                     end
+                    -- A normal retry must never adopt an existing machine, even one in the expected state.
+                    if found and machines[block.name] then m.cursor = m.cursor + 1 end
                 elseif intent.action == "suckDown" then
                     local item = turtle.getItemDetail(intent.slot)
                     if item and (item.name ~= intent.item or item.nbt ~= intent.nbt or not int(item.count, 1, intent.count)) then
@@ -927,6 +950,10 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             return {module = "survey", id = m.id, revision = m.revision, location = copy(s.location),
                 demolition = m.parameters.demolition and true or nil,
                 inspections = m.parameters.demolition and m.parameters.demolition.inspections,
+                storage = m.parameters.demolition and (m.parameters.demolition.storage or
+                    m.parameters.demolition.recipe == "pane_set" or m.parameters.demolition.recipe == "pack_iron" or
+                    m.parameters.demolition.wire and m.parameters.demolition.wire.central and
+                    m.parameters.demolition.wire.moves[1].from == "top"),
                 factory = m.parameters.demolition and m.parameters.demolition.factory,
                 direct = m.parameters.demolition and m.parameters.demolition.wire and m.parameters.demolition.wire.direct,
                 central = m.parameters.demolition and (m.parameters.demolition.central or
@@ -1051,7 +1078,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             if result and found and matches_build(block, s.intent.target.state) and
                 turtle.getItemCount(s.intent.slot) == s.intent.count - 1 then
                 cleared("Verified placement")
-            elseif result == false and detail == "Cannot place block here" and
+            elseif result == false and detail == "Cannot place block here" and not machines[placements[s.intent.target.state].item] and
                 confirmed_air(found, block, name == "place" and "front" or name == "placeUp" and "top" or "bottom") and
                 turtle.getItemCount(s.intent.slot) == s.intent.count then
                 missed(detail)
@@ -1354,6 +1381,11 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
     local function supply(required, items, empty, fingerprints, supplies)
         local chest = storage()
         if not chest then return end
+        if m.parameters.demolition.storage then
+            for _, stack in pairs(chest.list()) do
+                if protected_machine(stack) then self.pause("Protected machine in supply inventory"); return end
+            end
+        end
         -- A running machine can consume stock between trips. Charge it in one drop.
         local delivery = m.parameters.demolition.delivery
         local function withdraw(first)
@@ -1724,7 +1756,9 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         if d.building then
             method = d.delivery and d.delivery.port and ports[d.delivery.port] or placements[target.state]
             if checking and soils[target.state] then method = {} end
-            if not method then self.pause("Unsupported placement; review build"); return end
+            if not method or machines[method.item] and (not d.storage or checking or control.retry_index) then
+                self.pause("Unsupported placement; review build"); return
+            end
             if (method.plant and (d.inspections ~= 4 or d.count ~= 8 or not soils[target.floor])) or
                 (target.floor and (not d.inspections or not method.floor or checking)) then
                 self.pause("Invalid approved support"); return
@@ -1764,12 +1798,20 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             for _, item in ipairs(items) do
                 if item.item == required and not fingerprints[item.slot] then material = item; break end
             end
+            if material and machines[required] then
+                local stack = turtle.getItemDetail(material.slot)
+                if not stack or stack.name ~= required or stack.count ~= material.count or protected_machine(stack) then
+                    self.pause("Verify plain machine stack"); return
+                end
+            end
             if not checking and (method.floor or method.top) and equal(p, target) then
                 local found, block = turtle.inspectDown()
                 local support = found and placements[canonical(block)]
                 local supported = support and (support.solid or support.item:find("_stairs$") or
                     method.item == "minecraft:lantern" and support.item:find("_fence$"))
-                if target.floor then
+                if method.bench then
+                    supported = found and (block.name == "computercraft:turtle_normal" or block.name == "computercraft:turtle_advanced")
+                elseif target.floor then
                     supported = found and matches_build(block, target.floor)
                 elseif method.item == "minecraft:blue_orchid" then
                     supported = support and (support.item == "minecraft:moss_block" or support.item == "minecraft:dirt")
@@ -1865,7 +1907,9 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local found, block = turtle["inspect" .. suffix]()
         local at = target.x .. "," .. target.y .. "," .. target.z
         if d.building then
-            if found and matches_build(block, target.state) then
+            if found and machines[method.item] then
+                self.pause("Machine site occupied at " .. at)
+            elseif found and matches_build(block, target.state) then
                 local lease = runner.take(remote, m.steps)
                 if not lease then return end
                 m.steps, m.execution_lease_id, m.unloaded = m.steps + 1, lease, false
