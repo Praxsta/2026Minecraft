@@ -206,6 +206,12 @@ paused crop journal requires a release with the same capability.
 an empty ordinary chest. Collection requires exactly one table there.
 Changing the working tool is a separate action; the controller stays equipped.
 
+`depot_merge_protocol:1` permits reviewed `merge:true` pickups from a
+single-material ordinary chest. The turtle can consolidate matching plain
+64-stack items inside the chest, one leased action at a time, before one
+withdrawal. Every slot and empty cargo are verified. Cancellation can leave
+stacks combined but never authorises a second pickup.
+
 `agriculture_protocol:1` adds surveyed short grass collection (up to eight
 blocks, zero or one wheat seed per block), farm freight, and verified
 workbench grids for Inferium seeds, gemstones, accelerators, Blaze Powder,

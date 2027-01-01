@@ -245,6 +245,8 @@ local ports = {
         items = {"stone","smooth_stone","glass","copper_ingot","iron_ingot","brick","cracked_stone_bricks","charcoal"}}
 }
 local function valid_cargo(v, storage)
+    if v.merge ~= nil and (v.merge ~= true or not v.pickup or not v.initial or v.port or v.bench or storage or
+        not int(v.quantity, 2, 64)) then return false end
     if v.item == "minecraft:crafting_table" then
         return not storage and not v.port and not v.bench and v.quantity == 1 and
             v.initial == (v.pickup and 1 or 0) and point(v.target) and
@@ -474,6 +476,7 @@ local function same_parameters(a, b)
                 (a.demolition.delivery and b.demolition.delivery and a.demolition.delivery.item == b.demolition.delivery.item and
                 a.demolition.delivery.quantity == b.demolition.delivery.quantity and
                 a.demolition.delivery.pickup == b.demolition.delivery.pickup and
+                a.demolition.delivery.merge == b.demolition.delivery.merge and
                 a.demolition.delivery.port == b.demolition.delivery.port and
                 a.demolition.delivery.initial == b.demolition.delivery.initial and
                 a.demolition.delivery.vacant == b.demolition.delivery.vacant and
@@ -792,8 +795,10 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local chest = deps.peripheral.wrap("bottom")
         if not chest or not chest.list or not chest.size or chest.size() ~= 27 then return nil end
         local count, first, stacks, other = 0, nil, chest.list(), {}
+        local counts = v.merge and {}
         for index = 1, 27 do
             local item = stacks[index]
+            if counts then counts[index] = item and item.count or 0 end
             if item then
                 if item.nbt or protected_machine(item) then return nil end
                 if item.name == v.item then
@@ -804,7 +809,30 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             end
         end
         if v.bench and not same_contents(other, v.bench) then return nil end
-        return count, nil, first
+        return count, nil, first, counts
+    end
+    -- Consolidate inside the bay before the single pickup. Cancellation cannot strand a partial withdrawal.
+    local function merge_plan(v, counts)
+        if not v or not v.merge or type(counts) ~= "table" then return end
+        local total, first, source = 0
+        for i = 1, 27 do
+            if not int(counts[i], 0, 64) then return end
+            total = total + counts[i]
+            if counts[i] > 0 then
+                if not first then first = i elseif not source then source = i end
+            end
+        end
+        if total ~= v.initial or not source or counts[first] >= v.quantity then return end
+        local amount = math.min(counts[source], v.quantity - counts[first])
+        local after = copy(counts)
+        after[first], after[source] = counts[first] + amount, counts[source] - amount
+        return after, source, first, amount
+    end
+    local function merge_matches(intent, moved)
+        local v = m.parameters.demolition.delivery
+        local total, _, _, counts = depot_count(v)
+        for i = 1, 16 do if turtle.getItemCount(i) ~= 0 then return false end end
+        return total == v.initial and same_contents(counts, moved and merge_plan(v, intent.counts) or intent.counts)
     end
     local function delivered(intent, moved)
         local v = m.parameters.demolition.delivery
@@ -825,6 +853,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         if not (m and type(intent) == "table" and intent.module == "survey" and intent.id == m.id and
             ({forward = true, up = true, down = true, turnLeft = true, turnRight = true, scan = not m.parameters.demolition,
                 collect = d and d.delivery and d.delivery.pickup and intent.slot == 1 and intent.amount == d.delivery.quantity,
+                mergeBay = d and merge_plan(d.delivery, intent.counts) and m.cursor == 0 and
+                    equal(s.location.position, stance(d.delivery.target, {})),
                 deliver = d and d.delivery and not d.delivery.pickup and int(intent.slot, 1, 16) and int(intent.count, 1, 64) and
                     int(intent.amount, 1, intent.count) and int(intent.stock, 0, d.delivery.quantity - intent.amount),
                 stageSlot = d and (d.building or m.sow or till[d.harvest]) and same_home(s.location, m.home) and int(intent.source, 2, 4096) and
@@ -869,6 +899,14 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 return false, "Interrupted survey action does not match the retained journal"
             end
             if m.parameters.demolition then m.unloaded = false end
+            if intent.action == "mergeBay" then
+                if not same_home(value, intent.before) or not (merge_matches(intent, true) or merge_matches(intent, false)) then
+                    return false, "Reconcile public chest slots and empty cargo"
+                end
+                s.location, s.intent = copy(value), nil
+                phase("paused", "", "Verified public chest slots; explicit Resume required", true)
+                return true
+            end
             if intent.action == "deliver" or intent.action == "collect" then
                 if not same_home(value, intent.before) or not (delivered(intent, 0) or delivered(intent, intent.amount)) then
                     return false, "Reconcile delivery chest and cargo before recovery"
@@ -1076,6 +1114,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                     (m.parameters.demolition.delivery.initial or 0) > 0,
                 workbench_freight = m.parameters.demolition and m.parameters.demolition.delivery and
                     m.parameters.demolition.delivery.item == "minecraft:crafting_table",
+                depot_merge = m.parameters.demolition and m.parameters.demolition.delivery and m.parameters.demolition.delivery.merge,
                 bay = m.parameters.demolition and m.parameters.demolition.bay,
                 fitting = factory.fitting(m.parameters.demolition),
                 equipment = factory.needs_equipment(m.parameters.demolition),
@@ -1170,6 +1209,18 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             end
             runner.stop()
             flush()
+            return
+        end
+        if name == "mergeBay" then
+            local _, _, _, amount = merge_plan(m.parameters.demolition.delivery, s.intent.counts)
+            if result == amount and merge_matches(s.intent, true) then
+                m.steps, m.execution_lease_id, s.intent = m.steps + 1, lease, nil
+                runner.stop()
+                phase("running", "", "Combined public stacks; verifying before pickup")
+            elseif result == 0 and merge_matches(s.intent, false) then
+                s.intent = nil
+                self.pause("Chest refused consolidation; collect a smaller stack")
+            else self.pause("Public chest merge uncertain; verify slots", true) end
             return
         end
         if name == "stageSlot" then
@@ -2030,7 +2081,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         if p.y ~= goal.y then move(p.y < goal.y and "U" or "D", false); return end
         if d.delivery then
             if method.heading and d.delivery.port and turn(method.heading) then return end
-            local stock, lit, leading = depot_count(d.delivery)
+            local stock, lit, leading, counts = depot_count(d.delivery)
             local expected = d.delivery.pickup and d.delivery.initial or d.delivery.quantity
             if not d.delivery.port and d.delivery.initial == 0 and
                 (stock ~= 0 or not material or material.count < d.delivery.quantity) then
@@ -2053,6 +2104,19 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             end
             if d.delivery.pickup and stock == expected and not first then
                 if not d.delivery.port and (not leading or leading < d.delivery.quantity) then
+                    local after, source, slot, amount = merge_plan(d.delivery, counts)
+                    if after then
+                        local chest = deps.peripheral.wrap("bottom")
+                        local item = chest and chest.getItemDetail and chest.getItemDetail(slot)
+                        if not item or item.name ~= d.delivery.item or item.nbt or item.maxCount ~= 64 or
+                            not chest.pushItems or not merge_matches({counts = counts}, false) then
+                            self.pause("Verify plain 64-stack material and chest transfer support"); return
+                        end
+                        action("mergeBay", copy(s.location), m.route, function()
+                            return chest.pushItems("bottom", source, amount, slot)
+                        end, {counts = counts})
+                        return
+                    end
                     self.pause("Pickup exceeds the leading stack"); return
                 end
                 if not turtle.select(1) then self.pause("Cannot select pickup slot"); return end
