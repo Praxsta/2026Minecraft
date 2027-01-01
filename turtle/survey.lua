@@ -279,12 +279,19 @@ end
 local samples = {["minecraft:sand"]=true, ["minecraft:tuff"]=true, ["minecraft:andesite"]=true,
     ["minecraft:moss_block"]=true, ["minecraft:blue_orchid"]=true}
 local crops = {
+    ["minecraft:short_grass"] = {"minecraft:wheat_seeds", 0, 1},
     ["actuallyadditions:flax[age=7,persistent=true]"] = {"minecraft:string", 2, 6},
     ["actuallyadditions:rice[age=7,persistent=true]"] = {"actuallyadditions:rice", 1, 3}
 }
 local function crop_drops(state, before, _, after)
     local crop, seeds = crops[state], state:match("^[^%[]+") .. "_seeds"
     for item, count in pairs(before) do after[item] = (after[item] or 0) - count end
+    if state == "minecraft:short_grass" then
+        for item, n in pairs(after) do
+            if n ~= 0 and (item ~= crop[1] or n ~= 1) then return false end
+        end
+        return true
+    end
     for item, count in pairs(after) do
         if item ~= crop[1] and item ~= seeds and count ~= 0 then return false end
     end
@@ -955,6 +962,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 demolition = m.parameters.demolition and true or nil,
                 crop = m.parameters.demolition and crops[m.parameters.demolition.harvest] ~= nil,
                 rice = factory.needs_rice(m.parameters.demolition),
+                agriculture = factory.agriculture(m.parameters.demolition),
                 bay = m.parameters.demolition and m.parameters.demolition.bay,
                 fitting = factory.fitting(m.parameters.demolition),
                 equipment = factory.needs_equipment(m.parameters.demolition),

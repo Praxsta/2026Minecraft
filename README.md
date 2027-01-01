@@ -202,6 +202,13 @@ replanting. The turtle checks the live state, produce and seed deltas and
 cleared cell, then unloads at home. Unexpected drops pause the job. A
 paused crop journal requires a release with the same capability.
 
+`agriculture_protocol:1` adds surveyed short grass collection (up to eight
+blocks, zero or one wheat seed per block), farm freight, and verified
+workbench grids for Inferium seeds, gemstones, accelerators, Blaze Powder,
+Eyes of Ender, quartz and glowstone dust. The essence recipes consume real
+specialist crop drops, not Inferium substitutes. Paused agricultural work
+requires this capability on the target release.
+
 `rice_protocol:1` adds plain rice, dough, rice slimeball, bucket and binding
 freight and the `rice_dough`, `rice_slime` and `rice_binding` grids. The slime
 grid must return its empty bucket in the centre slot before either output

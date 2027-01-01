@@ -1773,6 +1773,37 @@ do
     grid("external_storage", rs.."external_storage", "xEy" .. "HcH" .. "EiE")
     grid("peripheral_casing", k.v, "IJI" .. "JBJ" .. "IJI")
     grid("rs_bridge", "advancedperipherals:rs_bridge", "aha" .. "evr" .. "afa")
+    local ma = "mysticalagriculture:"
+    local farm = {E=ma.."inferium_essence", W=mc.."wheat_seeds", P=ma.."prosperity_shard", D=k.D,
+        G=ma.."prosperity_gemstone", I=ma.."inferium_gemstone", S=k.S, R=mc.."blaze_rod",
+        B=mc.."blaze_powder", A=mc.."ender_pearl", M=ma.."enderman_essence", F=ma.."blaze_essence",
+        Q=ma.."nether_quartz_essence", L=ma.."glowstone_essence"}
+    local cargo = {}
+    for code, item in pairs(farm) do
+        if code ~= "D" and code ~= "S" then cargo[item] = true end
+    end
+    cargo[ma.."inferium_seeds"], cargo[ma.."inferium_growth_accelerator"] = true, true
+    for item in pairs(cargo) do factory.cargo[item] = true end
+    local function agriculture(name, item, pattern, count)
+        factory_recipe("farm_"..name, item, count or 1, pattern, farm)
+    end
+    agriculture("seed", ma.."inferium_seeds", "EEEEWEEEE")
+    agriculture("gem", farm.G, " P PDP P ")
+    agriculture("infuse", farm.I, "GEE")
+    agriculture("growth", ma.."inferium_growth_accelerator", "ESESISESE", 3)
+    agriculture("powder", farm.B, "R", 2)
+    agriculture("eye", mc.."ender_eye", "AB")
+    agriculture("eyes", mc.."ender_eye", "MMMMFMMMM", 3)
+    agriculture("quartz", k.Q, "QQQQ QQQQ", 12)
+    agriculture("glowstone", k.W, "LLLL LLLL", 12)
+    function factory.agriculture(d)
+        if not d then return false end
+        if d.recipe and d.recipe:match("^farm_") or d.harvest == mc.."short_grass" then return true end
+        local v = d.delivery
+        if not v then return false end
+        for item in pairs(v.bench or {}) do if cargo[item] then return true end end
+        return cargo[v.item]
+    end
 end
 local function endpoint(name, kind)
     return type(name) == "string" and #name <= #kind + 10 and name:match("^" .. kind .. "%d+$")
