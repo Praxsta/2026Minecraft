@@ -5,6 +5,16 @@ const { createHash } = require("node:crypto");
 
 const names = ["relay.lua", "navigation.lua", "survey.lua", "updater.lua", "sha256.lua", "launcher.lua"];
 const legacyBridge = "8b3969e196fec53fbc7e458ad648435a15a0a72e";
+function releaseText(name, source) {
+  let text = source.replace(/\r\n/g, "\n");
+  // Keep active, rollback and staged releases together on a 1 MB computer.
+  if (["navigation.lua", "relay.lua", "survey.lua"].includes(name)) {
+    if (/\[=*\[|\\(?:z|\n)/.test(text)) throw new Error(`Review multiline Lua before compacting ${name}`);
+    text = text.replace(/^(?: {4})+/gm, spaces => "\t".repeat(spaces.length / 4));
+  }
+  if (Buffer.byteLength(text) > 131072) throw new Error(`Invalid release file: ${name}`);
+  return text;
+}
 function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"), version, publishedAt, bridgeVersion } = {}) {
   version ??= execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
   publishedAt ??= new Date(execFileSync("git", ["show", "-s", "--format=%cI", "HEAD"],
@@ -22,14 +32,7 @@ function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > 262144) {
       throw new Error(`Invalid release file: ${name}`);
     }
-    let text = fs.readFileSync(source, "utf8").replace(/\r\n/g, "\n");
-    if (Buffer.byteLength(text) > 131072) throw new Error(`Invalid release file: ${name}`);
-    // Fit active, rollback and staged releases together on a 1 MB computer.
-    // Never change leading whitespace inside Lua multiline string literals.
-    if (["navigation.lua", "relay.lua"].includes(name)) {
-      if (/\[=*\[|\\(?:z|\n)/.test(text)) throw new Error(`Review multiline Lua before compacting ${name}`);
-      text = text.replace(/^(?: {4})+/gm, spaces => "\t".repeat(spaces.length / 4));
-    }
+    const text = releaseText(name, fs.readFileSync(source, "utf8"));
     const bytes = Buffer.from(text, "utf8");
     total += bytes.length;
     contents[name] = bytes;
@@ -45,7 +48,7 @@ function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"
   const manifest = { schema_version: 1, version, published_at: publishedAt, minimum_launcher: 1,
     survey_protocol: 1, demolition_protocol: 1, building_protocol: 1, support_protocol: 1, factory_protocol: 1,
     direct_protocol: 1, central_protocol: 1, storage_protocol: 1, bay_protocol: 1, equipment_protocol: 1, fitting_protocol: 1,
-    crop_protocol: 1, rice_protocol: 1, agriculture_protocol: 1, update_manifest_protocol: 2,
+    crop_protocol: 1, rice_protocol: 1, agriculture_protocol: 1, field_protocol: 1, update_manifest_protocol: 2,
     ...(bridgeVersion ? { legacy_bridge: bridgeVersion } : {}), files };
   let bridge;
   const bridgeContents = {};
@@ -91,4 +94,4 @@ if (require.main === module) {
   const manifest = build({ bridgeVersion: legacyBridge });
   console.log(`Staged reviewed runtime release ${manifest.version} (${manifest.published_at})`);
 }
-module.exports = { build, legacyBridge };
+module.exports = { build, legacyBridge, releaseText };

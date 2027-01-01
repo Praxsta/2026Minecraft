@@ -70,13 +70,11 @@ local function valid_plan(plan, bounds)
     return count == #plan.points
 end
 local cubes = {}
-for name in ([[
-stone cobblestone stone_bricks mossy_stone_bricks cracked_stone_bricks
-bricks glass tuff tuff_bricks andesite polished_andesite granite polished_granite diorite polished_diorite
-deepslate_bricks cobbled_deepslate dirt moss_block obsidian oxidized_cut_copper oxidized_chiseled_copper
-oak_planks spruce_planks birch_planks jungle_planks acacia_planks dark_oak_planks cherry_planks
-mangrove_planks bamboo_planks crimson_planks warped_planks
-]]):gmatch("%S+") do cubes["minecraft:" .. name] = true end
+for name in ("stone cobblestone stone_bricks mossy_stone_bricks cracked_stone_bricks " ..
+    "bricks glass tuff tuff_bricks andesite polished_andesite granite polished_granite diorite polished_diorite " ..
+    "deepslate_bricks cobbled_deepslate dirt moss_block obsidian oxidized_cut_copper oxidized_chiseled_copper " ..
+    "oak_planks spruce_planks birch_planks jungle_planks acacia_planks dark_oak_planks cherry_planks " ..
+    "mangrove_planks bamboo_planks crimson_planks warped_planks"):gmatch("%S+") do cubes["minecraft:" .. name] = true end
 
 local placements = {}
 -- CC looks down onto the bench. AP uses the opposite (up) as front and the turtle heading as top.
@@ -278,14 +276,42 @@ local function valid_cargo(v, storage)
 end
 local samples = {["minecraft:sand"]=true, ["minecraft:tuff"]=true, ["minecraft:andesite"]=true,
     ["minecraft:moss_block"]=true, ["minecraft:blue_orchid"]=true}
+local soil, ma = "minecraft:farmland[moisture=7]", "mysticalagriculture:"
+local hoe = "minecraft:stone_hoe"
+local till = {["minecraft:dirt"]=true, ["minecraft:grass_block[snowy=false]"]=true}
 local crops = {
+    [soil] = {seed = ma.."inferium_seeds", plant = ma.."inferium_crop"},
     ["minecraft:short_grass"] = {"minecraft:wheat_seeds", 0, 1},
     ["actuallyadditions:flax[age=7,persistent=true]"] = {"minecraft:string", 2, 6},
     ["actuallyadditions:rice[age=7,persistent=true]"] = {"actuallyadditions:rice", 1, 3}
 }
+for state in pairs(till) do crops[state] = {tool = hoe} end
+for _, name in ipairs({"inferium", "enderman", "blaze", "nether_quartz", "glowstone"}) do
+    local plant = ma..name.."_crop"
+    crops[plant.."[age=7]"] = {ma..name.."_essence", 1, name == "inferium" and 4 or 1,
+        seed = ma..name.."_seeds", plant = plant}
+end
+local function field(d)
+    local crop = d and crops[d.harvest]
+    return crop and (crop.seed or crop.tool) and crop
+end
+local function hoe_at(turtle, slot, damage)
+    local item = turtle.getItemDetail(slot, true)
+    return item and item.name == hoe and item.count == 1 and item.damage == damage and (damage > 0 or not item.nbt)
+end
+local function planted(block, crop)
+    return block and block.name == crop.plant and block.state and int(block.state.age, 0, 7)
+end
 local function crop_drops(state, before, _, after)
     local crop, seeds = crops[state], state:match("^[^%[]+") .. "_seeds"
     for item, count in pairs(before) do after[item] = (after[item] or 0) - count end
+    if crop.seed then
+        for item, n in pairs(after) do
+            if n ~= 0 and item ~= crop[1] and item ~= crop.seed and
+                not (item == ma.."fertilized_essence" and n == 1 and state ~= ma.."inferium_crop[age=7]") then return false end
+        end
+        return after[crop.seed] == 1 and int(after[crop[1]], crop[2], crop[3])
+    end
     if state == "minecraft:short_grass" then
         for item, n in pairs(after) do
             if n ~= 0 and (item ~= crop[1] or n ~= 1) then return false end
@@ -323,6 +349,7 @@ local function demolition_valid(d)
         (d.harvest ~= nil and (not (samples[d.harvest] or crops[d.harvest] or d.harvest == factory.water) or d.count > 64 or d.building or d.recipe)) or
         (d.harvest == factory.water and (d.count ~= 1 or #d.reserved_slots > 0)) or
         (crops[d.harvest] and (d.count > 8 or #d.reserved_slots > 0)) or
+        (field(d) and d.count ~= 1) or
         (d.recipe ~= nil and (not recipes[d.recipe] or d.building or #d.reserved_slots > 0 or d.count > 128)) or
         (d.recipe == "wired_transfer" and not factory.valid_wire(d.wire, d.count, int)) or
         not factory.valid_gear(d, int) or not factory.valid_fit(d) or
@@ -522,9 +549,12 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             (m.parameters.demolition and (m.payload or m.navigation or m.coverage_plan or
                 not int(m.delivered, 0, 1000000000) or type(m.unloaded) ~= "boolean" or
                 type(m.prepared) ~= "boolean" or type(m.unloading) ~= "boolean" or
-                (m.loading ~= nil and (not (m.parameters.demolition.building or m.parameters.demolition.harvest == factory.water)
+                (m.loading ~= nil and (not (m.parameters.demolition.building or m.parameters.demolition.harvest == factory.water or
+                    m.parameters.demolition.harvest == soil or till[m.parameters.demolition.harvest] or m.sow)
                     or m.loading ~= true or m.route ~= "")))) or
             (m.filled ~= nil and not (m.parameters.demolition and m.parameters.demolition.harvest == factory.water and int(m.filled, 1, 16))) or
+            (m.sow ~= nil and not (field(m.parameters.demolition) and not till[m.parameters.demolition.harvest] and
+                equal(m.sow, m.parameters.bounds.max) and m.cursor == 0)) or
             (m.fitted ~= nil and not (m.parameters.demolition and m.parameters.demolition.recipe == "fit_controller" and
                 type(m.fitted) == "string" and #m.fitted == 32 and m.fitted:match("^%x+$"))) or
             type(m.route) ~= "string" or
@@ -749,7 +779,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 collect = d and d.delivery and d.delivery.pickup and intent.slot == 1 and intent.amount == d.delivery.quantity,
                 deliver = d and d.delivery and not d.delivery.pickup and int(intent.slot, 1, 16) and int(intent.count, 1, 64) and
                     int(intent.amount, 1, intent.count) and int(intent.stock, 0, d.delivery.quantity - intent.amount),
-                stageSlot = d and d.building and same_home(s.location, m.home) and int(intent.source, 2, 4096) and
+                stageSlot = d and (d.building or m.sow or till[d.harvest]) and same_home(s.location, m.home) and int(intent.source, 2, 4096) and
                     int(intent.count, 1, 64) and type(intent.item) == "string",
                 station = d and d.recipe and same_home(s.location, m.home) and intent.route_after == "" and
                     type(intent.initial) == "table" and type(intent.expected) == "table" and
@@ -757,11 +787,15 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 fill = d and d.harvest == factory.water and not m.filled and m.cursor == 0 and int(intent.slot, 1, 16) and
                     intent.target and intent.target.state == factory.water and inside(intent.target, m.parameters.bounds) and
                     equal(s.location.position, stance(intent.target, {})),
-                digDown = d and d.harvest ~= factory.water and not d.recipe and not d.building and intent.target and inside(intent.target, m.parameters.bounds),
+                sow = field(d) and m.sow and equal(intent.target, m.sow) and int(intent.slot, 1, 16) and
+                    equal(s.location.position, stance(m.sow, {})),
+                till = d and till[d.harvest] and m.cursor == 0 and int(intent.slot, 1, 16) and
+                    equal(intent.target, m.parameters.bounds.min) and equal(s.location.position, stance(m.parameters.bounds.max, {})),
+                digDown = d and not till[d.harvest] and d.harvest ~= factory.water and d.harvest ~= soil and not d.recipe and not d.building and intent.target and inside(intent.target, m.parameters.bounds),
                 placeDown = intent.action == "placeDown" and valid_placement(intent),
                 placeUp = intent.action == "placeUp" and valid_placement(intent),
                 place = intent.action == "place" and valid_placement(intent),
-                suckDown = d and (d.building or d.harvest == factory.water) and int(intent.slot, 1, 16) and same_home(s.location, m.home) and
+                suckDown = d and (d.building or d.harvest == factory.water or m.sow or till[d.harvest]) and int(intent.slot, 1, 16) and same_home(s.location, m.home) and
                     type(intent.item) == "string" and int(intent.count, 1, 64),
                 transferTo = intent.action == "transferTo" and transfer_valid(intent),
                 dropDown = m.parameters.demolition and int(intent.slot, 1, 16) and int(intent.count, 1, 64)})[intent.action] and
@@ -848,10 +882,30 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 phase("paused", "", "Read-only scan attempt abandoned at verified origin; explicit Resume or Cancel required", true)
                 return true
             end
-            if intent.action == "fill" or intent.action == "digDown" or intent.action == "dropDown" or intent.action == "transferTo" or
+            if intent.action == "fill" or intent.action == "till" or intent.action == "sow" or intent.action == "digDown" or intent.action == "dropDown" or intent.action == "transferTo" or
                 intent.action:match("^place") or intent.action == "suckDown" then
                 if not same_home(value, intent.before) then return false, "Verify the exact demolition action position" end
-                if intent.action == "fill" then
+                local crop = field(m.parameters.demolition)
+                if intent.action == "till" then
+                    if hoe_at(turtle, intent.slot, 1) then m.cursor = 1
+                    elseif not hoe_at(turtle, intent.slot, 0) then return false, "Reconcile interrupted hoe use" end
+                elseif intent.action == "sow" then
+                    local found, block = turtle.inspectDown()
+                    local seed = turtle.getItemDetail(intent.slot)
+                    if found and planted(block, crop) and not seed then
+                        m.cursor, m.sow = 1, nil
+                    elseif not (found == false and block == "No block to inspect" and seed and seed.name == crop.seed and
+                        seed.count == 1 and not seed.nbt) then return false, "Verify crop and retained seed" end
+                elseif intent.action == "digDown" and crop then
+                    local found, block = turtle.inspectDown()
+                    if found == false and block == "No block to inspect" and
+                        crop_drops(m.parameters.demolition.harvest, intent.counts, inventory_snapshot(turtle, m.parameters.demolition)) then
+                        m.sow = copy(intent.target)
+                    elseif not (found and canonical(block) == m.parameters.demolition.harvest and
+                        same_contents(intent.counts, select(2, inventory_snapshot(turtle, m.parameters.demolition)))) then
+                        return false, "Verify harvest and retained seed"
+                    end
+                elseif intent.action == "fill" then
                     if factory.bucket(turtle, intent.slot, "minecraft:water_bucket") then m.filled = intent.slot
                     elseif not factory.bucket(turtle, intent.slot, "minecraft:bucket") then
                         return false, "Reconcile the interrupted bucket and water source"
@@ -963,6 +1017,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 crop = m.parameters.demolition and crops[m.parameters.demolition.harvest] ~= nil,
                 rice = factory.needs_rice(m.parameters.demolition),
                 agriculture = factory.agriculture(m.parameters.demolition),
+                field = field(m.parameters.demolition) ~= nil or (m.parameters.demolition and m.parameters.demolition.recipe == "farm_hoe"),
                 bay = m.parameters.demolition and m.parameters.demolition.bay,
                 fitting = factory.fitting(m.parameters.demolition),
                 equipment = factory.needs_equipment(m.parameters.demolition),
@@ -1090,7 +1145,24 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         end
         m.steps, m.execution_lease_id = m.steps + 1, lease
         if m.parameters.demolition then m.unloaded = false end
-        if name == "fill" then
+        if name == "till" then
+            if not result or not hoe_at(turtle, s.intent.slot, 1) then
+                m.steps = s.intent.steps
+                self.pause("Hoe use uncertain; verify damage and resurvey soil", true); return
+            end
+            cleared("Verified one hoe use; resurvey for hydrated farmland")
+            runner.stop()
+        elseif name == "sow" then
+            local found, block = turtle.inspectDown()
+            if not result or not found or not planted(block, field(m.parameters.demolition)) or
+                turtle.getItemCount(s.intent.slot) ~= 0 then
+                m.steps = s.intent.steps
+                self.pause("Planting uncertain; reconcile seed and crop", true); return
+            end
+            m.sow = nil
+            cleared("Verified planted crop")
+            runner.stop()
+        elseif name == "fill" then
             if result and factory.bucket(turtle, s.intent.slot, "minecraft:water_bucket") then
                 m.filled, m.detail = s.intent.slot, "Bucket filled; checking source regeneration"
             else
@@ -1123,6 +1195,9 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             local d = m.parameters.demolition
             if crops[d.harvest] and (not result or not crop_drops(d.harvest, s.intent.counts, inventory_snapshot(turtle, d))) then
                 m.state, m.event, m.detail = "paused", "blocked", "Crop yield changed; verify drops and return home"
+                runner.stop()
+            elseif field(d) and confirmed_air(turtle.inspectDown()) then
+                m.sow, m.detail = copy(s.intent.target), "Harvested; replanting retained seed"
                 runner.stop()
             elseif confirmed_air(turtle.inspectDown()) then
                 cleared(result and "Verified removal" or "Target already clear")
@@ -1191,6 +1266,11 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local target = m.parameters.demolition and m.parameters.demolition.building and m.state ~= "returning" and
             page and page.targets[(remote.retry_index or m.cursor) - page.offset + 1]
         local delivery = m.parameters.demolition and m.parameters.demolition.delivery
+        -- A turtle occupying the crop cell can turn the farmland back into dirt.
+        local crop = field(m.parameters.demolition)
+        if crop and crop.seed and equal(p, m.parameters.bounds.max) then
+            self.pause("Route crosses the protected crop cell"); return
+        end
         if permitted(p, m.parameters, m.home.position) and
             (checking_floor or not equal(p, target) or delivery and delivery.port == "restock") then
             found, block = turtle["inspect" .. suffix]()
@@ -1422,7 +1502,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local function withdraw(first)
             if not empty then self.pause("Cannot reach " .. required .. " in first 16 stacks; return supplies"); return end
             if not turtle.select(empty) then self.pause("Cannot select material slot"); return end
-            local count = m.parameters.demolition.harvest == factory.water and first.name == required and 1 or math.min(64, first.count)
+            local count = (d.harvest == factory.water or m.sow) and first.name == required and 1 or math.min(64, first.count)
             action("suckDown", copy(s.location), "", function() return turtle.suckDown(count) end,
                 {slot = empty, item = first.name, nbt = first.nbt, count = count})
         end
@@ -1679,7 +1759,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                     return
                 end
             end
-            if free < 3 or #m.route >= 15000 then
+            if free < 3 and not m.loading or #m.route >= 15000 then
                 m.unloading = true
                 begin_return("Returning to unload and reset route"); return
             end
@@ -1712,14 +1792,17 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                     self.pause("At home: " .. pending .. " missed placements. Retry from Building."); return
                 end
                 phase(m.cancel_requested and "cancelled" or (m.cursor == d.count and "completed" or "paused"),
-                    "arrived", "At home, unloaded and facing restored")
+                    "arrived", not m.cancel_requested and till[d.harvest] and m.cursor == 1 and
+                    "Hoe returned; survey again to confirm hydrated farmland" or "At home, unloaded and facing restored")
                 runner.stop(); return
             end
             local items, available = chest.list(), false
             for slot = 1, chest.size() do if not items[slot] then available = true; break end end
             if not available and not d.building then self.pause("Home inventory full; make space before departure"); return end
             m.prepared, m.unloading = true, false
-            if not (d.delivery and d.delivery.pickup) then m.loading = d.building or (d.harvest == factory.water and true or nil) end
+            if not (d.delivery and d.delivery.pickup) then
+                m.loading = d.building or ((d.harvest == factory.water or d.harvest == soil or till[d.harvest] or m.sow) and true or nil)
+            end
             phase("running", "", "Home inventory verified")
             runner.stop(); return
         end
@@ -1737,6 +1820,33 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         if m.steps + 3 * #m.route + 64 >= 1000000 then self.pause("Return home; action budget low"); return end
         local material, method
         local goal = {x = target.x, y = target.y + 1, z = target.z}
+        local crop = field(d)
+        if crop then
+            local bounds = m.parameters.bounds
+            if target.state ~= d.harvest or not equal(target, bounds.min) or
+                not equal(bounds.max, (d.harvest == soil or crop.tool) and goal or target) then self.pause("Field target changed"); return end
+            if crop.tool then
+                if m.loading then supply(hoe, items, empty, fingerprints); return end
+                if not first or #items ~= 1 or not hoe_at(turtle, first, 0) then self.pause("Need one fresh stone hoe"); return end
+                goal.y = goal.y + 1
+                if equal(p, bounds.max) then
+                    local found, block = turtle.inspectDown()
+                    if not found or canonical(block) ~= d.harvest or m.route:sub(-1) ~= "D" then
+                        self.pause("Soil changed; survey before tilling"); return
+                    end
+                    move("U", false)
+                    if equal(s.location.position, goal) then checked_floor = m.cursor end
+                    return
+                end
+            end
+            if d.harvest == soil then m.sow = copy(goal) end
+            if m.sow then
+                if m.loading then supply(crop.seed, items, empty, fingerprints); return end
+                if d.harvest == soil then goal.y = goal.y + 1 end
+                if not equal(m.sow, {x = goal.x, y = goal.y - 1, z = goal.z}) or
+                    not inside(goal, m.parameters.travel_bounds) then self.pause("Field position changed"); return end
+            end
+        end
         if d.harvest == factory.water then
             if m.loading then
                 if not same_home(s.location, m.home) then self.pause("Load bucket at home"); return end
@@ -1935,6 +2045,25 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                     {slot = material.slot, count = material.count, target = copy(target)})
             end
             return
+        end
+        if crop and crop.tool then
+            if not confirmed_air(found, block) then self.pause("Tilling space obstructed"); return end
+            if checked_floor ~= m.cursor then move("D", false); return end
+            if not turtle.select(first) then self.pause("Cannot select hoe"); return end
+            action("till", copy(s.location), m.route, turtle.placeDown, {slot = first, target = copy(target)})
+            return
+        end
+        if crop and m.sow then
+            if not confirmed_air(found, block) or not route_end(m.home, m.route, m.sow) then
+                self.pause("Planting space or return path blocked"); return
+            end
+            for _, item in ipairs(items) do
+                if item.item == crop.seed and item.count == 1 and not fingerprints[item.slot] and turtle.select(item.slot) then
+                    action("sow", copy(s.location), m.route, turtle.placeDown, {slot = item.slot, target = copy(m.sow)})
+                    return
+                end
+            end
+            self.pause("Need one plain retained seed"); return
         end
         if d.harvest and (not found or not block or canonical(block) ~= d.harvest or target.state ~= d.harvest) then
             self.pause("Sample changed or missing at " .. at); return

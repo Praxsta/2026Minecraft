@@ -34,7 +34,7 @@ chest directly ahead. The displaced tool goes back to the source chest.
 Install a first controller only into an empty slot, while the area is loaded.
 Crafting turtles report the personal chest independently of the front workbench.
 
-When publishing, four-space indentation in navigation and relay is converted to
+When publishing, four-space indentation in navigation, survey and relay is converted to
 tabs before hashing so the active, rollback and staged releases fit together.
 Multiline Lua literals in those files require publisher review.
 
@@ -208,6 +208,17 @@ workbench grids for Inferium seeds, gemstones, accelerators, Blaze Powder,
 Eyes of Ender, quartz and glowstone dust. The essence recipes consume real
 specialist crop drops, not Inferium substitutes. Paused agricultural work
 requires this capability on the target release.
+
+`field_protocol:1` adds a stone hoe grid and separate one-cell field orders.
+Till only the inspected dirt or grass block from above a gap, measuring one
+point of damage to a fresh hoe. Return the tool; resurvey to prove hydration.
+Plant one plain Inferium seed from home above surveyed hydrated farmland.
+Never occupy the planting cell over farmland. Verify the actual crop and
+consumed seed. A separate harvest requires an exact mature Inferium, Enderman,
+Blaze, Nether Quartz or Glowstone crop. Measure the drops before replanting in
+a separate leased action. Cancellation can return the seed home instead.
+An interrupted dig, hoe use or sow requires reconciliation, not automatic
+replay. This does not establish growth, light or specialist seed availability.
 
 `rice_protocol:1` adds plain rice, dough, rice slimeball, bucket and binding
 freight and the `rice_dough`, `rice_slime` and `rice_binding` grids. The slime

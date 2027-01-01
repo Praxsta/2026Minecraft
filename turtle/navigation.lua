@@ -1739,6 +1739,8 @@ do
     k.Y, k.K, k.V = mc.."ender_eye", mc.."stick", mc.."spruce_planks"
     grid("chunk_controller", controller, "IRIRYRIRI")
     grid("diamond_pickaxe", mc.."diamond_pickaxe", "DDD K  K ")
+    k.N = mc.."cobblestone"
+    grid("farm_hoe", mc.."stone_hoe", "NN  K  K ")
     grid("crafting_table", mc.."crafting_table", "VV VV")
     k.Z = mc.."dark_oak_planks"
     grid("dark_oak_workbench", mc.."crafting_table", "ZZ ZZ")
