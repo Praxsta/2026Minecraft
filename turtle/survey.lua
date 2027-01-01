@@ -81,6 +81,7 @@ mangrove_planks bamboo_planks crimson_planks warped_planks
 local placements = {}
 -- CC looks down onto the bench. AP uses the opposite (up) as front and the turtle heading as top.
 local machines = {
+    ["computercraft:turtle_normal"] = {state = "[facing=north,waterlogged=false]", heading = "north", home = true},
     ["advancedperipherals:rs_bridge"] = {state = "[orientation=up_north]", heading = "north", floor = true, bench = true},
     ["refinedstorage:controller"] = {state = "[energy_type=off]"},
     ["refinedstorage:1k_storage_block"] = {state = ""},
@@ -228,7 +229,7 @@ end
 local factory
 local cargo = {}
 local building_cargo = {}
-for _, method in pairs(placements) do building_cargo[method.item] = true end
+for _, method in pairs(placements) do if not method.home then building_cargo[method.item] = true end end
 local soils = {["minecraft:dirt"] = true, ["minecraft:podzol[snowy=false]"] = true,
     ["minecraft:grass_block[snowy=false]"] = true}
 for _, item in ipairs({"minecraft:spruce_sapling", "minecraft:dark_oak_sapling"}) do
@@ -332,6 +333,7 @@ local function demolition_valid(d)
         (d.wire ~= nil and d.recipe ~= "wired_transfer") or
         (d.inspections ~= nil and (not d.building or d.delivery or not int(d.inspections, 1, d.count))) or
         (d.storage ~= nil and (not d.building or d.storage ~= true)) or
+        (d.bay ~= nil and (d.bay ~= true or not d.storage or d.count ~= 2 or d.inspections or d.delivery)) or
         (d.building ~= nil and (d.building ~= true or #d.reserved_slots ~= 0)) then return false end
     local needs_factory = factory.recipes[d.recipe] or d.wire and d.wire.moves or
         d.delivery and (d.delivery.bench or factory.cargo[d.delivery.item])
@@ -399,6 +401,7 @@ local function same_parameters(a, b)
             a.demolition.factory == b.demolition.factory and
             a.demolition.central == b.demolition.central and
             a.demolition.storage == b.demolition.storage and
+            a.demolition.bay == b.demolition.bay and
             same_wire(a.demolition.wire, b.demolition.wire) and
             a.demolition.harvest == b.demolition.harvest and
             ((not a.demolition.delivery and not b.demolition.delivery) or
@@ -496,7 +499,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
     local self, m, remote = {}, s.survey, nil
     local detour, detour_attempts = nil, 0
     local home_request, shortcut, shortcut_blocked
-    local checked_floor, inspected_cursor
+    local checked_floor, inspected_cursor, gap
     local runner, turtle = deps.execution, deps.turtle
     local function invalid() error("Invalid survey journal; inspect relay-navigation.json", 0) end
     local function route_end(home, route, avoid)
@@ -634,6 +637,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local target = intent.target
         local method = target and placements[target.state]
         return method and m.parameters.demolition and m.parameters.demolition.building and
+            (not method.home or m.parameters.demolition.bay) and
             (not machines[method.item] or m.parameters.demolition.storage and intent.scan_index == m.cursor) and
             not target.inspect and m.cursor >= (m.parameters.demolition.inspections or 0) and
             (not method.plant or (m.parameters.demolition.inspections == 4 and soils[target.floor])) and
@@ -879,7 +883,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                         return false, "Reconcile interrupted placement and material slot before recovery"
                     end
                     -- A normal retry must never adopt an existing machine, even one in the expected state.
-                    if found and machines[block.name] then m.cursor = m.cursor + 1 end
+                    if found and (machines[block.name] or m.parameters.demolition.bay) then m.cursor = m.cursor + 1 end
                 elseif intent.action == "suckDown" then
                     local item = turtle.getItemDetail(intent.slot)
                     if item and (item.name ~= intent.item or item.nbt ~= intent.nbt or not int(item.count, 1, intent.count)) then
@@ -975,6 +979,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 demolition = m.parameters.demolition and true or nil,
                 crop = m.parameters.demolition and crops[m.parameters.demolition.harvest] ~= nil,
                 rice = factory.needs_rice(m.parameters.demolition),
+                bay = m.parameters.demolition and m.parameters.demolition.bay,
                 inspections = m.parameters.demolition and m.parameters.demolition.inspections,
                 storage = m.parameters.demolition and (m.parameters.demolition.storage or
                     m.parameters.demolition.recipe == "pane_set" or m.parameters.demolition.recipe == "pack_iron" or
@@ -1112,7 +1117,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             if result and found and matches_build(block, s.intent.target.state) and
                 turtle.getItemCount(s.intent.slot) == s.intent.count - 1 then
                 cleared("Verified placement")
-            elseif result == false and detail == "Cannot place block here" and not machines[placements[s.intent.target.state].item] and
+            elseif result == false and detail == "Cannot place block here" and not m.parameters.demolition.bay and not machines[placements[s.intent.target.state].item] and
                 confirmed_air(found, block, name == "place" and "front" or name == "placeUp" and "top" or "bottom") and
                 turtle.getItemCount(s.intent.slot) == s.intent.count then
                 missed(detail)
@@ -1187,6 +1192,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         return true
     end
     local function move(direction, returning, climb_if_blocked, checking_floor)
+        gap = nil
         if facing[direction] and turn(facing[direction]) then return end
         local suffix = direction == "U" and "Up" or direction == "D" and "Down" or ""
         local name = suffix == "" and "forward" or suffix:lower()
@@ -1754,6 +1760,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         end
         if d.building then
             method = d.delivery and d.delivery.port and ports[d.delivery.port] or placements[target.state]
+            if d.bay then method = factory.bay_method(m.cursor, target, m.parameters.bounds)
+            elseif method and method.home then method = nil end
             if checking and soils[target.state] then method = {} end
             if not method or machines[method.item] and (not d.storage or checking or control.retry_index) then
                 self.pause("Unsupported placement; review build"); return
@@ -1808,7 +1816,12 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 local support = found and placements[canonical(block)]
                 local supported = support and (support.solid or support.item:find("_stairs$") or
                     method.item == "minecraft:lantern" and support.item:find("_fence$"))
-                if method.bench then
+                if method.gap then
+                    if (gap or 1) <= 4 then gap = factory.check_gap(turtle, turn, self.pause, gap or 1); return end
+                    supported = true
+                elseif method.home then
+                    supported = found and canonical(block) == "minecraft:chest[facing=north,type=single,waterlogged=false]"
+                elseif method.bench then
                     supported = found and (block.name == "computercraft:turtle_normal" or block.name == "computercraft:turtle_advanced")
                 elseif target.floor then
                     supported = found and matches_build(block, target.floor)
@@ -1906,7 +1919,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local found, block = turtle["inspect" .. suffix]()
         local at = target.x .. "," .. target.y .. "," .. target.z
         if d.building then
-            if found and machines[method.item] then
+            if found and (machines[method.item] or d.bay) then
                 self.pause("Machine site occupied at " .. at)
             elseif found and matches_build(block, target.state) then
                 local lease = runner.take(remote, m.steps)

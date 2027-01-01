@@ -262,6 +262,12 @@ one stack to the front chest. Both endpoint counts must match the approval.
 The same release adds `pane_set` (six glass) and `pack_iron` (nine nuggets).
 Keep a compatible release for paused installations, exports and these recipes.
 
+`bay_protocol:1` adds one guarded two-block installation: a single standard
+chest, then a fresh north-facing ordinary turtle directly above it. The
+installer checks the surrounding gap, support and both placement results.
+Tagged turtle items are refused; this does not enable generic computer
+freight. Placement does not provision, boot or enrol the new computer.
+
 The shaped recipe extension also supports buckets, nuggets, copper blocks,
 clay blocks, flower pots, blackwood planks, and selected stairs and slabs.
 Mixed recipes collect two inputs separately, return staged extras and verify

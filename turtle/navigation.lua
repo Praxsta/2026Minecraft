@@ -1425,6 +1425,25 @@ end
 -- Keep the bounded factory catalogue and peripheral checks outside the survey
 -- executor. The executor owns the lease, action intent and recovery cursor.
 local factory = {cargo = {}, recipes = {}, water = "minecraft:water[level=0]"}
+function factory.bay_method(cursor, target, bounds)
+    if cursor == 0 and target.state == "minecraft:chest[facing=north,type=single,waterlogged=false]" and
+        target.x == bounds.min.x and target.y == bounds.min.y and target.z == bounds.min.z then
+        return {item = "minecraft:chest", heading = "south", floor = true, gap = true}
+    end
+    if cursor == 1 and target.state == "computercraft:turtle_normal[facing=north,waterlogged=false]" and
+        target.x == bounds.min.x and target.y == bounds.min.y + 1 and target.z == bounds.min.z then
+        return {item = "computercraft:turtle_normal", heading = "north", floor = true, home = true}
+    end
+end
+function factory.check_gap(turtle, turn, pause, index)
+    local heading = ({"north","east","south","west"})[index]
+    if turn(heading) then return index end
+    local found, block = turtle.inspect()
+    if found and type(block) == "table" and block.name and block.name ~= "minecraft:chest" or
+        found == false and block == "No block to inspect" then return index + 1 end
+    pause("Leave a gap between single chests")
+    return 1
+end
 local rice_items = {["minecraft:bucket"]=true, ["minecraft:water_bucket"]=true,
     ["actuallyadditions:rice"]=true, ["actuallyadditions:rice_dough"]=true,
     ["actuallyadditions:rice_slimeball"]=true, ["refinedstorage:processor_binding"]=true}

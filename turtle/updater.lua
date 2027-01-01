@@ -316,6 +316,9 @@ function M.new(deps)
             if maintenance and maintenance.storage and manifest.storage_protocol ~= 1 then
                 fail("Target release cannot retain storage machine or export journal")
             end
+            if maintenance and maintenance.bay and manifest.bay_protocol ~= 1 then
+                fail("Target release cannot retain warehouse installation journal")
+            end
             if maintenance and maintenance.crop and manifest.crop_protocol ~= 1 then
                 fail("Target release cannot retain mature crop collection journal")
             end
