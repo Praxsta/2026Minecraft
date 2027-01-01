@@ -245,6 +245,9 @@ local function snapshot()
             report.mining_survey_protocol = 1
             if execution then
                 report.mining_region_protocol = 1
+                if report.location and report.location.dimension == "minecraft:the_nether" then
+                    report.mining_nether_protocol = 1
+                end
                 report.mining_geo_protocol = 1
                 report.mining_discard_protocol = 2
             end
@@ -260,6 +263,7 @@ local function snapshot()
                 report.factory_protocol = 1
                 report.equipment_protocol = 1
                 report.rice_protocol = 1
+                report.slime_protocol = 1
                 report.agriculture_protocol = 1
                 report.field_protocol = 1
                 report.peat_protocol = 1

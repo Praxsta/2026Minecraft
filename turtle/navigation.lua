@@ -185,6 +185,13 @@ for item, ore in pairs({raw_iron = "iron", raw_gold = "gold", raw_copper = "copp
     emerald = "emerald"}) do
     catalogue_ores["minecraft:" .. item] = {"minecraft:" .. ore .. "_ore", "minecraft:deepslate_" .. ore .. "_ore"}
 end
+local nether_drops = {["mysticalagriculture:soulium_dust"]=true, ["mysticalagriculture:soulstone_cobble"]=true,
+    ["minecraft:quartz"]=true, ["minecraft:glowstone_dust"]=true, ["minecraft:blackstone"]=true}
+local function mining_home(home, p)
+    if not location(home) then return false end
+    if p.nether then return home.dimension == "minecraft:the_nether" and integer(home.position.y, 6, 122) end
+    return home.dimension == "minecraft:overworld" and integer(home.position.y, -64, 319)
+end
 local function mining_parameters(value)
     if type(value) ~= "table" or (value.search_mode ~= nil and value.search_mode ~= "coverage" and value.search_mode ~= "geo") or
         (value.adjacent_ores ~= nil and type(value.adjacent_ores) ~= "boolean") or
@@ -195,11 +202,16 @@ local function mining_parameters(value)
     if value.overall_area ~= nil and (not value.search_mode or type(value.overall_area) ~= "table" or
         not integer(value.overall_area.forward, value.area.forward, 600) or
         not integer(value.overall_area.width, value.area.width, 600)) then return false end
+    if value.nether ~= nil and (value.nether ~= true or value.search_mode ~= "coverage" or
+        value.adjacent_ores or value.discard_items or not value.overall_area or
+        value.overall_area.forward ~= value.area.forward or value.overall_area.width ~= value.area.width) then return false end
     local seen = {}
     for _, target in ipairs(value.targets) do
         if type(target) ~= "table" or not registry(target.item) or seen[target.item] or
             not integer(target.y, -64, 319) or not (integer(target.quantity, 1, 1000000) or
             (target.quantity == "unlimited" and #value.targets == 1)) then return false end
+        if value.nether and (not nether_drops[target.item] or not integer(target.y, 5, 122) or
+            target.quantity == "unlimited") then return false end
         seen[target.item] = true
         if value.adjacent_ores or value.search_mode == "geo" then
             local ores = catalogue_ores[target.item]
@@ -229,7 +241,7 @@ local function mining_parameters(value)
 end
 local function same_parameters(a, b)
     if not mining_parameters(a) or not mining_parameters(b) or a.search_mode ~= b.search_mode or
-        a.adjacent_ores ~= b.adjacent_ores or #a.targets ~= #b.targets or
+        a.nether ~= b.nether or a.adjacent_ores ~= b.adjacent_ores or #a.targets ~= #b.targets or
         a.area.forward ~= b.area.forward or a.area.width ~= b.area.width or
         #a.reserved_slots ~= #b.reserved_slots then return false end
     if (a.overall_area == nil) ~= (b.overall_area == nil) or
@@ -401,7 +413,7 @@ local function managed_mining(s, deps, save)
     if m then
         if type(m) ~= "table" or not uuid(m.id) or not mining_parameters(m.parameters) or
             not search_valid(m.parameters, m.search) or
-            not location(m.home) or m.home.dimension ~= "minecraft:overworld" or
+            not mining_home(m.home, m.parameters) or
             not mining_states[m.state] or not mining_events[m.event] or
             not integer(m.revision, 0, 2000000000) or not integer(m.steps, 0, 2000000000) or
             not integer(m.cycle_actions, 0, cycle_limit(m.parameters)) or not integer(m.target_index, 1, #m.parameters.targets) or
@@ -533,7 +545,7 @@ local function managed_mining(s, deps, save)
             m.state, m.event, m.detail = "paused", "", "Paused for runtime update; choose Return or Resume"
             flush()
         end
-        return {id = m.id, revision = m.revision, location = copy(s.location)}
+        return {id = m.id, revision = m.revision, location = copy(s.location), nether = m.parameters.nether}
     end
     local function reported_counts(value)
         local result = copy(value)
@@ -707,6 +719,16 @@ local function managed_mining(s, deps, save)
             type(value.size) == "function" and (type(value.pushItems) == "function" or
                 type(value.pullItems) == "function")) then
             self.pause("Home inventory below missing; items retained"); return false
+        end
+        if m.parameters.nether then
+            if not value or not value.size or not value.list or value.size() ~= 27 then
+                self.pause("Verify the single Nether home chest below"); return false
+            end
+            for _, item in pairs(value.list()) do
+                if item.name:match("^computercraft:turtle_") or item.name:match("^computercraft:computer_") then
+                    self.pause("Protected computer stock in Nether home chest"); return false
+                end
+            end
         end
         return true, value
     end
@@ -907,6 +929,9 @@ local function managed_mining(s, deps, save)
             self.pause("Cannot verify destination block"); return
         end
         if not found and block ~= "No block to inspect" then self.pause("Cannot verify destination"); return end
+        if m.parameters.nether and found and block.name == "minecraft:nether_portal" then
+            self.pause("Nether portal in mining route; no crossing or digging"); return
+        end
         local solid, reason = solid_destination(turtle, suffix, found, block)
         if solid == nil then self.pause(reason); return end
         if shortcut and found then
@@ -1149,8 +1174,7 @@ local function managed_mining(s, deps, save)
         end
         if type(remote) ~= "table" or not uuid(remote.id) or not mining_parameters(remote.parameters) or
             not search_valid(remote.parameters, remote.search) or
-            not location(remote.home) or remote.home.dimension ~= "minecraft:overworld" or
-            not integer(remote.home.position.y, -64, 319) or
+            not mining_home(remote.home, remote.parameters) or
             not integer(remote.target_index, 1, #remote.parameters.targets) or
             not integer(remote.ack_revision, 0, 2000000000) or not finite(remote.expires_at_ms) or
             (remote.directive_revision ~= nil and not integer(remote.directive_revision, 1, 2000000000)) or
@@ -1783,6 +1807,9 @@ do
     grid("rice_slime", k.l, " d " .. "dwd" .. " d ")
     factory.recipes.rice_slime.remainder = {slot = 6, item = mc.."bucket"}
     grid("rice_binding", rs.."processor_binding", "TlT", 8)
+    k.j = mc.."slime_block"
+    grid("rice_block", k.j, "lllllllll")
+    grid("rice_unpack", k.L, "j", 9)
     grid("raw_basic_processor", rs.."raw_basic_processor", "bIsR")
     grid("raw_improved_processor", rs.."raw_improved_processor", "bAsR")
     grid("raw_advanced_processor", rs.."raw_advanced_processor", "bDsR")

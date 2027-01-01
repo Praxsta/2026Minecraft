@@ -1105,6 +1105,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 demolition = m.parameters.demolition and true or nil,
                 crop = m.parameters.demolition and crops[m.parameters.demolition.harvest] ~= nil,
                 rice = factory.needs_rice(m.parameters.demolition),
+                slime = m.parameters.demolition and (m.parameters.demolition.recipe == "rice_block" or
+                    m.parameters.demolition.recipe == "rice_unpack"),
                 agriculture = factory.agriculture(m.parameters.demolition),
                 field = field(m.parameters.demolition) ~= nil or (m.parameters.demolition and m.parameters.demolition.recipe == "farm_hoe"),
                 peat = field(m.parameters.demolition) and m.parameters.demolition.harvest:match("^regions_unexplored:peat_") ~= nil,

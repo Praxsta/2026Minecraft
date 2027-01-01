@@ -331,6 +331,12 @@ function M.new(deps)
             if maintenance and maintenance.rice and manifest.rice_protocol ~= 1 then
                 fail("Target release cannot retain rice production journal")
             end
+            if maintenance and maintenance.slime and manifest.slime_protocol ~= 1 then
+                fail("Target release cannot retain slime conversion journal")
+            end
+            if maintenance and maintenance.nether and manifest.mining_nether_protocol ~= 1 then
+                fail("Target release cannot retain Nether mining journal")
+            end
             if maintenance and maintenance.agriculture and manifest.agriculture_protocol ~= 1 then
                 fail("Target release cannot retain agriculture journal")
             end
