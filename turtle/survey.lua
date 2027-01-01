@@ -245,6 +245,11 @@ local ports = {
         items = {"stone","smooth_stone","glass","copper_ingot","iron_ingot","brick","cracked_stone_bricks","charcoal"}}
 }
 local function valid_cargo(v, storage)
+    if v.item == "minecraft:crafting_table" then
+        return not storage and not v.port and not v.bench and v.quantity == 1 and
+            v.initial == (v.pickup and 1 or 0) and point(v.target) and
+            placements[v.target.state] and placements[v.target.state].item == "minecraft:chest"
+    end
     local machine = machines[v.item]
     if v.bench ~= nil then
         if type(v.bench) ~= "table" or v.port or v.pickup or not int(v.quantity, 1, 64) then return false end
@@ -1069,6 +1074,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 depot_topup = m.parameters.demolition and m.parameters.demolition.delivery and
                     not m.parameters.demolition.delivery.port and not m.parameters.demolition.delivery.pickup and
                     (m.parameters.demolition.delivery.initial or 0) > 0,
+                workbench_freight = m.parameters.demolition and m.parameters.demolition.delivery and
+                    m.parameters.demolition.delivery.item == "minecraft:crafting_table",
                 bay = m.parameters.demolition and m.parameters.demolition.bay,
                 fitting = factory.fitting(m.parameters.demolition),
                 equipment = factory.needs_equipment(m.parameters.demolition),

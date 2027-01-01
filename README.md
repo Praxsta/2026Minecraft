@@ -202,6 +202,10 @@ replanting. The turtle checks the live state, produce and seed deltas and
 cleared cell, then unloads at home. Unexpected drops pause the job. A
 paused crop journal requires a release with the same capability.
 
+`workbench_freight_protocol:1` carries a single spare crafting table through
+an empty ordinary chest. Collection requires exactly one table there.
+Changing the working tool is a separate action; the controller stays equipped.
+
 `agriculture_protocol:1` adds surveyed short grass collection (up to eight
 blocks, zero or one wheat seed per block), farm freight, and verified
 workbench grids for Inferium seeds, gemstones, accelerators, Blaze Powder,

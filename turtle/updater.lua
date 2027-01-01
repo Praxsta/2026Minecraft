@@ -349,6 +349,9 @@ function M.new(deps)
             if maintenance and maintenance.depot_topup and manifest.depot_topup_protocol ~= 1 then
                 fail("Target release cannot retain depot top-up journal")
             end
+            if maintenance and maintenance.workbench_freight and manifest.workbench_freight_protocol ~= 1 then
+                fail("Target release cannot retain workbench freight journal")
+            end
             if maintenance and maintenance.demolition and manifest.demolition_protocol ~= 1 then
                 fail("Target release cannot retain demolition journal")
             end
