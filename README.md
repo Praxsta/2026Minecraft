@@ -226,6 +226,12 @@ instead of repeating the failed interaction.
 `empty_depot_protocol:1` accepts an ordinary chest deposit with `initial:0`.
 Verify the single chest is actually empty and the whole approved quantity
 is in one stack before dropping anything. Never top up an unexpected balance.
+
+`depot_topup_protocol:1` supports a separate exact positive `initial`
+for plain single-material chests. `quantity` is the final balance (up to
+1,728). Carry the difference in one stack of at most 64, verify the
+entire starting balance and stackability before dropping, then check both
+inventories. A changed balance, even one already at the goal, must pause.
 Till only the inspected dirt or grass block from above a gap, measuring one
 point of damage to a fresh hoe. Return the tool; resurvey to prove hydration.
 Plant one plain Inferium seed from home above surveyed hydrated farmland.

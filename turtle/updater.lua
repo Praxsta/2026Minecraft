@@ -346,6 +346,9 @@ function M.new(deps)
             if maintenance and maintenance.empty_depot and manifest.empty_depot_protocol ~= 1 then
                 fail("Target release cannot retain empty exchange journal")
             end
+            if maintenance and maintenance.depot_topup and manifest.depot_topup_protocol ~= 1 then
+                fail("Target release cannot retain depot top-up journal")
+            end
             if maintenance and maintenance.demolition and manifest.demolition_protocol ~= 1 then
                 fail("Target release cannot retain demolition journal")
             end

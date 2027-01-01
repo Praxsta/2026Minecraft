@@ -258,9 +258,12 @@ local function valid_cargo(v, storage)
         if n == 0 or n > 8 then return false end
     end
     if (storage == true) ~= (not not machine) then return false end
-    if v.initial ~= nil and v.port ~= "restock" and
-        (v.port or v.bench or not int(v.quantity, 1, 64) or (not v.pickup and v.initial ~= 0) or
-            (v.pickup and not int(v.initial, v.quantity, 1728))) then return false end
+    if v.initial ~= nil and v.port ~= "restock" then
+        if v.port or v.bench or not int(v.quantity, 1, 1728) then return false end
+        if v.pickup then
+            if v.quantity > 64 or not int(v.initial, v.quantity, 1728) then return false end
+        elseif not int(v.initial, math.max(0, v.quantity - 64), v.quantity - 1) then return false end
+    end
     if v.port == "restock" then
         return point(v.target) and v.target.state == "sophisticatedstorage:diamond_chest" and
             not v.pickup and (cubes[v.item] or cargo[v.item]) and int(v.quantity, 1, 64) and
@@ -1040,6 +1043,9 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                     m.parameters.demolition.harvest == bed or m.parameters.demolition.recipe == "farm_bed"),
                 empty_depot = m.parameters.demolition and m.parameters.demolition.delivery and
                     not m.parameters.demolition.delivery.port and m.parameters.demolition.delivery.initial == 0,
+                depot_topup = m.parameters.demolition and m.parameters.demolition.delivery and
+                    not m.parameters.demolition.delivery.port and not m.parameters.demolition.delivery.pickup and
+                    (m.parameters.demolition.delivery.initial or 0) > 0,
                 bay = m.parameters.demolition and m.parameters.demolition.bay,
                 fitting = factory.fitting(m.parameters.demolition),
                 equipment = factory.needs_equipment(m.parameters.demolition),
@@ -1555,7 +1561,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 return
             end
         end
-        local minimum = delivery and delivery.port and (delivery.quantity - (delivery.initial or 0)) or 1
+        local minimum = delivery and (delivery.port or not delivery.pickup and (delivery.initial or 0) > 0)
+            and (delivery.quantity - (delivery.initial or 0)) or 1
         local keep, extra
         for _, item in ipairs(items) do
             if not keep and item.item == required and item.count >= minimum and factory.matches_item(d, required, fingerprints[item.slot]) then keep = item.slot
@@ -1998,6 +2005,11 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             if not d.delivery.port and d.delivery.initial == 0 and
                 (stock ~= 0 or not material or material.count < d.delivery.quantity) then
                 self.pause("Need an empty exchange and one complete cargo stack"); return
+            elseif not d.delivery.port and not d.delivery.pickup and (d.delivery.initial or 0) > 0 then
+                if stock ~= d.delivery.initial or not material or material.count < d.delivery.quantity - stock or
+                    material.count + turtle.getItemSpace(material.slot) ~= 64 then
+                    self.pause("Verify public chest balance and complete stackable cargo"); return
+                end
             elseif method.service then
                 if stock ~= d.delivery.initial or not material or material.count < d.delivery.quantity - stock then
                     self.pause("Verify supply chest, first stack and vacant source slot"); return
