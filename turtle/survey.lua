@@ -646,7 +646,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
     end
     local function slots_match(slots)
         if recipes[m.parameters.demolition.recipe].tool then
-            return same_contents(slots, factory.gear(turtle, deps.peripheral, workbench_slots(), m.parameters.demolition.gear.pool))
+            return same_contents(slots, factory.gear(turtle, deps.peripheral, workbench_slots(), m.parameters.demolition))
         end
         local v = m.parameters.demolition.wire
         if v then

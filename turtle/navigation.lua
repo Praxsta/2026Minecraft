@@ -1445,20 +1445,30 @@ for name, item in pairs(upgrades) do
     factory.recipes[name] = {tool = item}
     tools[item] = true
 end
-function factory.gear(turtle, peripheral, slots, pool)
-    local side = pool and "front" or "bottom"
-    if peripheral.hasType and not peripheral.hasType(side, "minecraft:chest") then return end
+function factory.gear(turtle, peripheral, slots, d)
+    local side = d.gear.pool and "front" or "bottom"
+    if peripheral.hasType and not peripheral.hasType(side, "minecraft:chest") then return nil, "Ordinary chest required " .. side end
     local chest = peripheral.wrap(side)
-    if not chest or not chest.list or not chest.size or chest.size() ~= 27 then return end
+    if not chest or not chest.list or not chest.size or chest.size() ~= 27 then return nil, "Single chest required " .. side end
     local left, right = turtle.getEquippedLeft(), turtle.getEquippedRight()
-    if left and left.nbt or right and right.nbt then return end
+    if left and left.nbt and left.name ~= controller or right and right.nbt and right.name ~= controller then
+        return nil, "Protected tool equipped"
+    end
+    -- AP assigns a component ID on first equip. Pin it for every subsequent tool exchange.
+    local fingerprint
+    if upgrades[d.recipe] ~= controller then
+        fingerprint = left and left.name == controller and left.nbt or right and right.name == controller and right.nbt or nil
+    end
     local stock = {}
     for _, v in pairs(chest.list()) do
-        if pool and (not tools[v.name] or v.name == controller) then return end
-        if v.nbt or v.name:match("^computercraft:turtle_") or v.name:match("^computercraft:computer_") then return end
+        if d.gear.pool and (not tools[v.name] or v.name == controller) then return nil, "Only plain tools in shared chest" end
+        if v.nbt or v.name:match("^computercraft:turtle_") or v.name:match("^computercraft:computer_") then
+            return nil, "Protected stock: " .. v.name
+        end
         stock[v.name] = (stock[v.name] or 0) + v.count
     end
-    return {left = left and left.name or "empty", right = right and right.name or "empty", stock = stock, slots = slots}
+    return {left = left and left.name or "empty", right = right and right.name or "empty",
+        controller = fingerprint, stock = stock, slots = slots}
 end
 function factory.side(a, b, target)
     if not tools[a] or not tools[b] then return end
@@ -1488,8 +1498,8 @@ function factory.prepare(turtle, peripheral, slots, m, control, action, pause, p
         runner.stop()
         return
     end
-    local initial = factory.gear(turtle, peripheral, slots, pin.pool)
-    if not initial then pause("Check the single home chest and protected items"); return end
+    local initial, problem = factory.gear(turtle, peripheral, slots, m.parameters.demolition)
+    if not initial then pause(problem); return end
     if m.steps > 0 and not equal(initial, m.gear) then pause("Equipment or home stock changed; reconcile"); return end
     local side = factory.side(initial.left, initial.right, target)
     if not side then pause("Check controller and tool slots"); return end
