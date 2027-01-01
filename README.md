@@ -182,6 +182,14 @@ replanting. The turtle checks the live state, produce and seed deltas and
 cleared cell, then unloads at home. Unexpected drops pause the job. A
 paused crop journal requires a release with the same capability.
 
+`rice_protocol:1` adds plain rice, dough, rice slimeball, bucket and binding
+freight and the `rice_dough`, `rice_slime` and `rice_binding` grids. The slime
+grid must return its empty bucket in the centre slot before either output
+is deposited. A water collection loads one plain bucket below home, inspects
+one approved source, uses the bucket (never digs), and checks both the filled
+bucket and source regeneration. Lost replies require reconciliation and an
+explicit resume. Paused work needs a compatible release.
+
 An ordinary failed placement with unchanged count and confirmed air records
 a miss and stops the lease for acknowledgement. Three consecutive misses
 pause work. The worker keeps missed targets in its journal, returns before

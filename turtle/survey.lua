@@ -324,7 +324,8 @@ local function demolition_valid(d)
     if type(d) ~= "table" or not int(d.count, 1, 16384) or not uuid(d.survey_id) or
         type(d.digest) ~= "string" or #d.digest ~= 64 or not d.digest:match("^[a-f0-9]+$") or
         type(d.reserved_slots) ~= "table" or #d.reserved_slots > 8 or
-        (d.harvest ~= nil and (not (samples[d.harvest] or crops[d.harvest]) or d.count > 64 or d.building or d.recipe)) or
+        (d.harvest ~= nil and (not (samples[d.harvest] or crops[d.harvest] or d.harvest == factory.water) or d.count > 64 or d.building or d.recipe)) or
+        (d.harvest == factory.water and (d.count ~= 1 or #d.reserved_slots > 0)) or
         (crops[d.harvest] and (d.count > 8 or #d.reserved_slots > 0)) or
         (d.recipe ~= nil and (not recipes[d.recipe] or d.building or #d.reserved_slots > 0 or d.count > 128)) or
         (d.recipe == "wired_transfer" and not valid_wire(d.wire, d.count)) or
@@ -520,7 +521,9 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             (m.parameters.demolition and (m.payload or m.navigation or m.coverage_plan or
                 not int(m.delivered, 0, 1000000000) or type(m.unloaded) ~= "boolean" or
                 type(m.prepared) ~= "boolean" or type(m.unloading) ~= "boolean" or
-                (m.loading ~= nil and (not m.parameters.demolition.building or m.loading ~= true or m.route ~= "")))) or
+                (m.loading ~= nil and (not (m.parameters.demolition.building or m.parameters.demolition.harvest == factory.water)
+                    or m.loading ~= true or m.route ~= "")))) or
+            (m.filled ~= nil and not (m.parameters.demolition and m.parameters.demolition.harvest == factory.water and int(m.filled, 1, 16))) or
             type(m.route) ~= "string" or
             #m.route > 16384 or m.route:find("[^NESWUD]") or
             type(m.cancel_requested) ~= "boolean" or type(m.last_scan_ms) ~= "number" then invalid() end
@@ -766,11 +769,14 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 station = d and d.recipe and same_home(s.location, m.home) and intent.route_after == "" and
                     type(intent.initial) == "table" and type(intent.expected) == "table" and
                     int(intent.next_stage, 0, #recipes[d.recipe] + 1) and type(intent.description) == "string",
-                digDown = d and not d.recipe and not d.building and intent.target and inside(intent.target, m.parameters.bounds),
+                fill = d and d.harvest == factory.water and not m.filled and m.cursor == 0 and int(intent.slot, 1, 16) and
+                    intent.target and intent.target.state == factory.water and inside(intent.target, m.parameters.bounds) and
+                    equal(s.location.position, stance(intent.target, {})),
+                digDown = d and d.harvest ~= factory.water and not d.recipe and not d.building and intent.target and inside(intent.target, m.parameters.bounds),
                 placeDown = intent.action == "placeDown" and valid_placement(intent),
                 placeUp = intent.action == "placeUp" and valid_placement(intent),
                 place = intent.action == "place" and valid_placement(intent),
-                suckDown = d and d.building and int(intent.slot, 1, 16) and same_home(s.location, m.home) and
+                suckDown = d and (d.building or d.harvest == factory.water) and int(intent.slot, 1, 16) and same_home(s.location, m.home) and
                     type(intent.item) == "string" and int(intent.count, 1, 64),
                 transferTo = intent.action == "transferTo" and transfer_valid(intent),
                 dropDown = m.parameters.demolition and int(intent.slot, 1, 16) and int(intent.count, 1, 64)})[intent.action] and
@@ -857,10 +863,15 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 phase("paused", "", "Read-only scan attempt abandoned at verified origin; explicit Resume or Cancel required", true)
                 return true
             end
-            if intent.action == "digDown" or intent.action == "dropDown" or intent.action == "transferTo" or
+            if intent.action == "fill" or intent.action == "digDown" or intent.action == "dropDown" or intent.action == "transferTo" or
                 intent.action:match("^place") or intent.action == "suckDown" then
                 if not same_home(value, intent.before) then return false, "Verify the exact demolition action position" end
-                if intent.action:match("^place") then
+                if intent.action == "fill" then
+                    if factory.bucket(turtle, intent.slot, "minecraft:water_bucket") then m.filled = intent.slot
+                    elseif not factory.bucket(turtle, intent.slot, "minecraft:bucket") then
+                        return false, "Reconcile the interrupted bucket and water source"
+                    end
+                elseif intent.action:match("^place") then
                     local found, block = turtle["inspect" .. intent.action:sub(6)]()
                     local remaining = turtle.getItemCount(intent.slot)
                     if not ((found and matches_build(block, intent.target.state) and remaining == intent.count - 1) or
@@ -963,6 +974,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             return {module = "survey", id = m.id, revision = m.revision, location = copy(s.location),
                 demolition = m.parameters.demolition and true or nil,
                 crop = m.parameters.demolition and crops[m.parameters.demolition.harvest] ~= nil,
+                rice = factory.needs_rice(m.parameters.demolition),
                 inspections = m.parameters.demolition and m.parameters.demolition.inspections,
                 storage = m.parameters.demolition and (m.parameters.demolition.storage or
                     m.parameters.demolition.recipe == "pane_set" or m.parameters.demolition.recipe == "pack_iron" or
@@ -1087,7 +1099,15 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         end
         m.steps, m.execution_lease_id = m.steps + 1, lease
         if m.parameters.demolition then m.unloaded = false end
-        if name:match("^place") then
+        if name == "fill" then
+            if result and factory.bucket(turtle, s.intent.slot, "minecraft:water_bucket") then
+                m.filled, m.detail = s.intent.slot, "Bucket filled; checking source regeneration"
+            else
+                m.steps = s.intent.steps
+                self.pause("Water withdrawal uncertain; reconcile bucket before recovery", true); return
+            end
+            runner.stop()
+        elseif name:match("^place") then
             local found, block = turtle["inspect" .. name:sub(6)]()
             if result and found and matches_build(block, s.intent.target.state) and
                 turtle.getItemCount(s.intent.slot) == s.intent.count - 1 then
@@ -1409,7 +1429,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local function withdraw(first)
             if not empty then self.pause("Cannot reach " .. required .. " in first 16 stacks; return supplies"); return end
             if not turtle.select(empty) then self.pause("Cannot select material slot"); return end
-            local count = math.min(64, first.count)
+            local count = m.parameters.demolition.harvest == factory.water and first.name == required and 1 or math.min(64, first.count)
             action("suckDown", copy(s.location), "", function() return turtle.suckDown(count) end,
                 {slot = empty, item = first.name, nbt = first.nbt, count = count})
         end
@@ -1556,61 +1576,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             self.pause("Supply inventory empty; Return to restore stacks"); return
         end
         if recipe.components and stage < 2 then
-            local anchors, grid, needed = {}, {}, {}
-            for _, part in ipairs(recipe.components) do
-                local anchor = part.slots[1]
-                anchors[anchor] = true
-                for _, i in ipairs(part.slots) do grid[i] = part.item end
-                local stack = slots[anchor]
-                if stack and (stack[1] ~= part.item or stack[3] ~= "" or stack[2] > #part.slots) then
-                    self.pause("Unexpected workbench component"); return
-                end
-                if not stack or stack[2] < #part.slots then
-                    needed[part.item] = {slot = anchor, count = #part.slots - (stack and stack[2] or 0)}
-                end
-            end
-            if stage == 0 and next(needed) then
-                local items, first = chest.list(), nil
-                for i = 1, chest.size() do if items[i] then first = items[i]; break end end
-                if not first or first.nbt or first.count > 64 then self.pause("Missing or protected component stack"); return end
-                local need = needed[first.name]
-                local slot, amount = need and need.slot or 16, math.min(first.count, need and need.count or 64)
-                if not need then
-                    while slot > 0 and (slots[slot] or anchors[slot]) do slot = slot - 1 end
-                    if slot == 0 then self.pause("Components beyond staging capacity; return supplies"); return end
-                end
-                local expected = copy(slots)
-                expected[slot] = {first.name, amount + (slots[slot] and slots[slot][2] or 0), ""}
-                perform(slot, "Retrieved " .. first.name, 0, expected, function() return turtle.suck(amount) end)
-                return
-            end
-            for i, stack in ipairs(slots) do
-                if stack and not anchors[i] then
-                    if stage == 0 then deposit(i, false); return end
-                    if stack[1] ~= grid[i] or stack[2] ~= 1 or stack[3] ~= "" then
-                        self.pause("Unexpected mixed recipe grid"); return
-                    end
-                end
-            end
-            for _, part in ipairs(recipe.components) do
-                local anchor, empty, missing = part.slots[1], nil, 0
-                for _, i in ipairs(part.slots) do
-                    if not slots[i] then empty, missing = i, missing + 1 end
-                end
-                if not slots[anchor] or slots[anchor][2] ~= missing + 1 then
-                    self.pause("Component count mismatch"); return
-                end
-                if empty then
-                    local expected = copy(slots)
-                    expected[anchor][2], expected[empty] = missing, {part.item, 1, ""}
-                    perform(anchor, "Arranging " .. part.item, 1, expected, function() return turtle.transferTo(empty, 1) end)
-                    return
-                end
-            end
-            local expected = {}
-            for i = 1, 16 do expected[i] = false end
-            expected[1] = {recipe[1].output, recipe[1].count, ""}
-            perform(1, "Crafted " .. recipe[1].output, 2, expected, function() return turtle.craft(1) end)
+            factory.assemble(turtle, recipe, slots, stage, chest, perform, deposit, self.pause)
             return
         end
         if stage == 0 then
@@ -1654,6 +1620,12 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         if not operation then
             if not slots[1] or slots[1][1] ~= input or slots[1][2] ~= amount or slots[1][3] ~= "" then
                 self.pause("Crafted output mismatch"); return
+            end
+            local r = recipe.remainder
+            if r and slots[r.slot] then
+                local item = slots[r.slot]
+                if item[1] ~= r.item or item[2] ~= 1 or item[3] ~= "" then self.pause("Unexpected craft remainder"); return end
+                deposit(r.slot, false); return
             end
             for i = 2, 16 do if slots[i] then self.pause("Unexpected remaining components"); return end end
             deposit(1, true); return
@@ -1749,7 +1721,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             for slot = 1, chest.size() do if not items[slot] then available = true; break end end
             if not available and not d.building then self.pause("Home inventory full; make space before departure"); return end
             m.prepared, m.unloading = true, false
-            if not (d.delivery and d.delivery.pickup) then m.loading = d.building end
+            if not (d.delivery and d.delivery.pickup) then m.loading = d.building or (d.harvest == factory.water and true or nil) end
             phase("running", "", "Home inventory verified")
             runner.stop(); return
         end
@@ -1767,6 +1739,15 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         if m.steps + 3 * #m.route + 64 >= 1000000 then self.pause("Return home; action budget low"); return end
         local material, method
         local goal = {x = target.x, y = target.y + 1, z = target.z}
+        if d.harvest == factory.water then
+            if m.loading then
+                if not same_home(s.location, m.home) then self.pause("Load bucket at home"); return end
+                supply("minecraft:bucket", items, empty, fingerprints); return
+            end
+            if not first or not factory.bucket(turtle, first, m.filled and "minecraft:water_bucket" or "minecraft:bucket") then
+                self.pause("Expected one plain bucket"); return
+            end
+        end
         local checking = (control.retry_index or m.cursor) < (d.inspections or 0)
         if (target.inspect == true) ~= checking or (checking and control.retry_index) then
             self.pause("Support inspection differs from approved work"); return
@@ -1952,6 +1933,18 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         end
         if d.harvest and (not found or not block or canonical(block) ~= d.harvest or target.state ~= d.harvest) then
             self.pause("Sample changed or missing at " .. at); return
+        end
+        if d.harvest == factory.water then
+            if m.filled then
+                if m.filled ~= first then self.pause("Filled bucket slot changed"); return end
+                local lease = runner.take(remote, m.steps)
+                if not lease then return end
+                m.steps, m.execution_lease_id = m.steps + 1, lease
+                cleared("Verified filled bucket and restored source")
+                flush()
+            elseif not turtle.select(first) then self.pause("Cannot select bucket")
+            else action("fill", copy(s.location), m.route, turtle.placeDown, {slot = first, target = copy(target)}) end
+            return
         end
         if confirmed_air(found, block) then
             -- A read-only clearance still consumes one leased step per target.

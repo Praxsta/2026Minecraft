@@ -319,6 +319,9 @@ function M.new(deps)
             if maintenance and maintenance.crop and manifest.crop_protocol ~= 1 then
                 fail("Target release cannot retain mature crop collection journal")
             end
+            if maintenance and maintenance.rice and manifest.rice_protocol ~= 1 then
+                fail("Target release cannot retain rice production journal")
+            end
             if maintenance and maintenance.demolition and manifest.demolition_protocol ~= 1 then
                 fail("Target release cannot retain demolition journal")
             end

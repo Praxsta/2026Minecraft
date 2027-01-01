@@ -1424,7 +1424,84 @@ end
 
 -- Keep the bounded factory catalogue and peripheral checks outside the survey
 -- executor. The executor owns the lease, action intent and recovery cursor.
-local factory = {cargo = {}, recipes = {}}
+local factory = {cargo = {}, recipes = {}, water = "minecraft:water[level=0]"}
+local rice_items = {["minecraft:bucket"]=true, ["minecraft:water_bucket"]=true,
+    ["actuallyadditions:rice"]=true, ["actuallyadditions:rice_dough"]=true,
+    ["actuallyadditions:rice_slimeball"]=true, ["refinedstorage:processor_binding"]=true}
+for item in pairs(rice_items) do factory.cargo[item] = true end
+function factory.needs_rice(d)
+    if not d then return false end
+    if d.harvest == factory.water or d.recipe and d.recipe:match("^rice_") then return true end
+    if not d.delivery then return false end
+    if rice_items[d.delivery.item] then return true end
+    for item in pairs(d.delivery.bench or {}) do if rice_items[item] then return true end end
+    return false
+end
+function factory.bucket(turtle, slot, name)
+    local item = turtle.getItemDetail(slot)
+    if not item or item.name ~= name or item.nbt or item.count ~= 1 then return false end
+    for i = 1, 16 do if i ~= slot and turtle.getItemCount(i) ~= 0 then return false end end
+    return true
+end
+function factory.assemble(turtle, recipe, slots, stage, chest, perform, deposit, pause)
+    local anchors, grid, needed = {}, {}, {}
+    for _, part in ipairs(recipe.components) do
+        local anchor = part.slots[1]
+        anchors[anchor] = true
+        for _, i in ipairs(part.slots) do grid[i] = part.item end
+        local stack = slots[anchor]
+        if stack and (stack[1] ~= part.item or stack[3] ~= "" or stack[2] > #part.slots) then
+            pause("Unexpected workbench component"); return
+        end
+        if not stack or stack[2] < #part.slots then
+            needed[part.item] = {slot = anchor, count = #part.slots - (stack and stack[2] or 0)}
+        end
+    end
+    if stage == 0 and next(needed) then
+        local items, first = chest.list(), nil
+        for i = 1, chest.size() do if items[i] then first = items[i]; break end end
+        if not first or first.nbt or first.count > 64 then pause("Missing or protected component stack"); return end
+        local need = needed[first.name]
+        local slot, amount = need and need.slot or 16, math.min(first.count, need and need.count or 64)
+        if not need then
+            while slot > 0 and (slots[slot] or anchors[slot]) do slot = slot - 1 end
+            if slot == 0 then pause("Components beyond staging capacity; return supplies"); return end
+        end
+        local expected = copy(slots)
+        expected[slot] = {first.name, amount + (slots[slot] and slots[slot][2] or 0), ""}
+        perform(slot, "Retrieved " .. first.name, 0, expected, function() return turtle.suck(amount) end)
+        return
+    end
+    for i, stack in ipairs(slots) do
+        if stack and not anchors[i] then
+            if stage == 0 then deposit(i, false); return end
+            if stack[1] ~= grid[i] or stack[2] ~= 1 or stack[3] ~= "" then
+                pause("Unexpected mixed recipe grid"); return
+            end
+        end
+    end
+    for _, part in ipairs(recipe.components) do
+        local anchor, empty, missing = part.slots[1], nil, 0
+        for _, i in ipairs(part.slots) do
+            if not slots[i] then empty, missing = i, missing + 1 end
+        end
+        if not slots[anchor] or slots[anchor][2] ~= missing + 1 then
+            pause("Component count mismatch"); return
+        end
+        if empty then
+            local expected = copy(slots)
+            expected[anchor][2], expected[empty] = missing, {part.item, 1, ""}
+            perform(anchor, "Arranging " .. part.item, 1, expected, function() return turtle.transferTo(empty, 1) end)
+            return
+        end
+    end
+    local expected = {}
+    for i = 1, 16 do expected[i] = false end
+    expected[1] = {recipe[1].output, recipe[1].count, ""}
+    local remainder = recipe.remainder
+    if remainder then expected[remainder.slot] = {remainder.item, 1, ""} end
+    perform(1, "Crafted " .. recipe[1].output, 2, expected, function() return turtle.craft(1) end)
+end
 local function factory_recipe(name, output, count, pattern, keys)
     local parts = {}
     for i = 1, #pattern do
@@ -1474,6 +1551,12 @@ do
     grid("quartz_iron", rs.."quartz_enriched_iron", "II IQ", 4)
     grid("quartz_copper", rs.."quartz_enriched_copper", "UU UQ", 4)
     grid("processor_binding", rs.."processor_binding", "TLT", 8)
+    k.u, k.d, k.l, k.w = "actuallyadditions:rice", "actuallyadditions:rice_dough",
+        "actuallyadditions:rice_slimeball", mc.."water_bucket"
+    grid("rice_dough", k.d, "uuu", 2)
+    grid("rice_slime", k.l, " d " .. "dwd" .. " d ")
+    factory.recipes.rice_slime.remainder = {slot = 6, item = mc.."bucket"}
+    grid("rice_binding", rs.."processor_binding", "TlT", 8)
     grid("raw_basic_processor", rs.."raw_basic_processor", "bIsR")
     grid("raw_improved_processor", rs.."raw_improved_processor", "bAsR")
     grid("raw_advanced_processor", rs.."raw_advanced_processor", "bDsR")

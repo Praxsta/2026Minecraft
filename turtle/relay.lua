@@ -237,6 +237,7 @@ local function snapshot()
                 report.building_protocol = 1
                 report.support_protocol = 1
                 report.factory_protocol = 1
+                report.rice_protocol = 1
                 if navigation.central_snapshot then report.central_protocol, report.storage_protocol = 1, 1 end
                 report.delivery_protocol = 1
                 report.building_cargo_protocol = 1
