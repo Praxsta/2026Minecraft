@@ -205,7 +205,11 @@ paused crop journal requires a release with the same capability.
 `agriculture_protocol:1` adds surveyed short grass collection (up to eight
 blocks, zero or one wheat seed per block), farm freight, and verified
 workbench grids for Inferium seeds, gemstones, accelerators, Blaze Powder,
-Eyes of Ender, quartz and glowstone dust. The essence recipes consume real
+Eyes of Ender, quartz and glowstone dust. Short grass may substitute a
+Sushi Go Crafting seed for wheat. Independently rolled hemp, datura,
+Herbs & Harvest and MineColonies produce is returned to storage, not
+counted as wheat. Unexpected, tagged or excess drops still pause.
+The essence recipes consume real
 specialist crop drops, not Inferium substitutes. Paused agricultural work
 requires this capability on the target release.
 

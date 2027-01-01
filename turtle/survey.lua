@@ -313,7 +313,24 @@ end
 local function planted(block, crop)
     return block and block.name == crop.plant and block.state and int(block.state.age, 0, 7)
 end
-local function crop_drops(state, before, _, after)
+-- Sushi replaces the wheat roll; other installed grass modifiers roll independently.
+local grass_rolls = {["minecraft:wheat_seeds"]="wheat", ["immersiveengineering:seed"]="hemp",
+    ["occultism:datura_seeds"]="datura"}
+for name in ("rice sesame wasabi soy cucumber"):gmatch("%S+") do
+    grass_rolls["sushigocrafting:"..name.."_seeds"] = "wheat"
+end
+for name in ("bell_pepper chickpea durum eggplant garlic onion soybean tomato corn nether_pepper peas mint butternut_squash"):gmatch("%S+") do
+    grass_rolls["minecolonies:"..name] = name
+end
+for name in ("grapes asparagus_seeds barley_seeds blackberry_seeds blueberry_seeds broccoli_seeds cabbage_seeds " ..
+    "cauliflower_seeds celery_seeds corn_kernels cucumber_seeds eggplant_seeds garlic_clove green_bean_seeds " ..
+    "green_pepper_seeds lettuce_seeds oats peanuts pineapple_seeds radish_seeds raspberry_seeds rice rye_seeds " ..
+    "squash_seeds strawberry_seeds tomato_seeds turnip_seeds zucchini_seeds ginger_root onion peas pinto_beans " ..
+    "sweet_potato turmeric_root basil_seeds bay_leaf_seeds chive_seeds cilantro_seeds dill_seeds lemongrass_seeds " ..
+    "mint_seeds mustard_seeds oregano_seeds parsley_seeds peppercorn_seeds rosemary_seeds sage_seeds thyme_seeds"):gmatch("%S+") do
+    grass_rolls["herbsandharvest:"..name] = "herbs"
+end
+local function crop_drops(state, before, _, after, occupied, empty, reserved, fingerprints)
     local crop, seeds = crops[state], state:match("^[^%[]+") .. "_seeds"
     for item, count in pairs(before) do after[item] = (after[item] or 0) - count end
     if crop.seed then
@@ -324,8 +341,14 @@ local function crop_drops(state, before, _, after)
         return after[crop.seed] == 1 and int(after[crop[1]], crop[2], crop[3])
     end
     if state == "minecraft:short_grass" then
+        if next(fingerprints) then return false end
+        local seen = {}
         for item, n in pairs(after) do
-            if n ~= 0 and (item ~= crop[1] or n ~= 1) then return false end
+            if n ~= 0 then
+                local roll = grass_rolls[item]
+                if n ~= 1 or not roll or seen[roll] then return false end
+                seen[roll] = true
+            end
         end
         return true
     end
