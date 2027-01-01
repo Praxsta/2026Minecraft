@@ -337,6 +337,9 @@ function M.new(deps)
             if maintenance and maintenance.field and manifest.field_protocol ~= 1 then
                 fail("Target release cannot retain field journal")
             end
+            if maintenance and maintenance.peat and manifest.peat_protocol ~= 1 then
+                fail("Target release cannot retain peat journal")
+            end
             if maintenance and maintenance.demolition and manifest.demolition_protocol ~= 1 then
                 fail("Target release cannot retain demolition journal")
             end

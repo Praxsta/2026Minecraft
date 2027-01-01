@@ -181,8 +181,10 @@ local function stock_snapshot(side)
     if not chest or not chest.list or not chest.size or not peripheral.hasType(side, "inventory") then return end
     local size, used, items, kinds, tag = chest.size(), 0, {}, 0, nil
     if size > 4096 then return end
-    for _, item in pairs(chest.list()) do
+    local stacks, tagged = chest.list(), false
+    for _, item in pairs(stacks) do
         used = used + 1
+        if item.nbt then tagged = true end
         local child = item.name == "computercraft:turtle_normal" and item.nbt and side ~= "back"
         if child then
             if tag or item.count ~= 1 then return end
@@ -194,7 +196,21 @@ local function stock_snapshot(side)
             items[item.name] = (items[item.name] or 0) + item.count
         end
     end
-    return {side = side, size = size, free = size - used, items = items, turtle_tag = tag}
+    local accessible
+    if side == "bottom" and size == 27 and not tagged and (used > 16 or used > kinds) then
+        accessible = {}
+        local seen = 0
+        for slot = 1, size do
+            local stack = stacks[slot]
+            if stack then
+                seen = seen + 1
+                -- A crowded home can guarantee just the first reachable stack of each kind.
+                if not accessible[stack.name] then accessible[stack.name] = stack.count end
+                if seen == 16 then break end
+            end
+        end
+    end
+    return {side = side, size = size, free = size - used, items = items, turtle_tag = tag, accessible = accessible}
 end
 local function snapshot()
     local x, y, z = gps.locate(2, false)
@@ -246,6 +262,7 @@ local function snapshot()
                 report.rice_protocol = 1
                 report.agriculture_protocol = 1
                 report.field_protocol = 1
+                report.peat_protocol = 1
                 if navigation.central_snapshot then
                     report.central_protocol, report.storage_protocol, report.bay_protocol, report.fitting_protocol = 1, 1, 1, 1
                 end
@@ -348,6 +365,10 @@ local function snapshot()
                 end
             end
             local body = textutils.serializeJSON(payload)
+            if stock.accessible and #body + #config.token + #request.url + 512 > 4096 then
+                stock.accessible = nil
+                body = textutils.serializeJSON(payload)
+            end
             if (report.home_stock or report.tool_stock) and #body + #config.token + #request.url + 512 > 4096 then
                 report.home_stock, report.tool_stock = nil, nil
                 print("Additional inventory exceeds exchange budget")

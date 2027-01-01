@@ -210,6 +210,11 @@ specialist crop drops, not Inferium substitutes. Paused agricultural work
 requires this capability on the target release.
 
 `field_protocol:1` adds a stone hoe grid and separate one-cell field orders.
+`peat_protocol:1` extends those orders to non-snowy Regions Unexplored peat
+grass and moisture-7 peat farmland. Re-survey after tilling before planting.
+For plain, crowded 27-slot homes, `stock.accessible` reports the first stack
+of each material within the first 16 occupied slots when the upload fits.
+It is a subset of stock, not additional supply.
 Till only the inspected dirt or grass block from above a gap, measuring one
 point of damage to a fresh hoe. Return the tool; resurvey to prove hydration.
 Plant one plain Inferium seed from home above surveyed hydrated farmland.

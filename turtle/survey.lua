@@ -276,15 +276,17 @@ local function valid_cargo(v, storage)
 end
 local samples = {["minecraft:sand"]=true, ["minecraft:tuff"]=true, ["minecraft:andesite"]=true,
     ["minecraft:moss_block"]=true, ["minecraft:blue_orchid"]=true}
-local soil, ma = "minecraft:farmland[moisture=7]", "mysticalagriculture:"
+local soil = {["minecraft:farmland[moisture=7]"]=true, ["regions_unexplored:peat_farmland[moisture=7]"]=true}
+local ma = "mysticalagriculture:"
 local hoe = "minecraft:stone_hoe"
-local till = {["minecraft:dirt"]=true, ["minecraft:grass_block[snowy=false]"]=true}
+local till = {["minecraft:dirt"]=true, ["minecraft:grass_block[snowy=false]"]=true,
+    ["regions_unexplored:peat_grass_block[snowy=false]"]=true}
 local crops = {
-    [soil] = {seed = ma.."inferium_seeds", plant = ma.."inferium_crop"},
     ["minecraft:short_grass"] = {"minecraft:wheat_seeds", 0, 1},
     ["actuallyadditions:flax[age=7,persistent=true]"] = {"minecraft:string", 2, 6},
     ["actuallyadditions:rice[age=7,persistent=true]"] = {"actuallyadditions:rice", 1, 3}
 }
+for state in pairs(soil) do crops[state] = {seed = ma.."inferium_seeds", plant = ma.."inferium_crop"} end
 for state in pairs(till) do crops[state] = {tool = hoe} end
 for _, name in ipairs({"inferium", "enderman", "blaze", "nether_quartz", "glowstone"}) do
     local plant = ma..name.."_crop"
@@ -550,7 +552,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 not int(m.delivered, 0, 1000000000) or type(m.unloaded) ~= "boolean" or
                 type(m.prepared) ~= "boolean" or type(m.unloading) ~= "boolean" or
                 (m.loading ~= nil and (not (m.parameters.demolition.building or m.parameters.demolition.harvest == factory.water or
-                    m.parameters.demolition.harvest == soil or till[m.parameters.demolition.harvest] or m.sow)
+                    soil[m.parameters.demolition.harvest] or till[m.parameters.demolition.harvest] or m.sow)
                     or m.loading ~= true or m.route ~= "")))) or
             (m.filled ~= nil and not (m.parameters.demolition and m.parameters.demolition.harvest == factory.water and int(m.filled, 1, 16))) or
             (m.sow ~= nil and not (field(m.parameters.demolition) and not till[m.parameters.demolition.harvest] and
@@ -791,7 +793,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                     equal(s.location.position, stance(m.sow, {})),
                 till = d and till[d.harvest] and m.cursor == 0 and int(intent.slot, 1, 16) and
                     equal(intent.target, m.parameters.bounds.min) and equal(s.location.position, stance(m.parameters.bounds.max, {})),
-                digDown = d and not till[d.harvest] and d.harvest ~= factory.water and d.harvest ~= soil and not d.recipe and not d.building and intent.target and inside(intent.target, m.parameters.bounds),
+                digDown = d and not till[d.harvest] and d.harvest ~= factory.water and not soil[d.harvest] and not d.recipe and not d.building and intent.target and inside(intent.target, m.parameters.bounds),
                 placeDown = intent.action == "placeDown" and valid_placement(intent),
                 placeUp = intent.action == "placeUp" and valid_placement(intent),
                 place = intent.action == "place" and valid_placement(intent),
@@ -1018,6 +1020,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 rice = factory.needs_rice(m.parameters.demolition),
                 agriculture = factory.agriculture(m.parameters.demolition),
                 field = field(m.parameters.demolition) ~= nil or (m.parameters.demolition and m.parameters.demolition.recipe == "farm_hoe"),
+                peat = field(m.parameters.demolition) and m.parameters.demolition.harvest:match("^regions_unexplored:peat_") ~= nil,
                 bay = m.parameters.demolition and m.parameters.demolition.bay,
                 fitting = factory.fitting(m.parameters.demolition),
                 equipment = factory.needs_equipment(m.parameters.demolition),
@@ -1801,7 +1804,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             if not available and not d.building then self.pause("Home inventory full; make space before departure"); return end
             m.prepared, m.unloading = true, false
             if not (d.delivery and d.delivery.pickup) then
-                m.loading = d.building or ((d.harvest == factory.water or d.harvest == soil or till[d.harvest] or m.sow) and true or nil)
+                m.loading = d.building or ((d.harvest == factory.water or soil[d.harvest] or till[d.harvest] or m.sow) and true or nil)
             end
             phase("running", "", "Home inventory verified")
             runner.stop(); return
@@ -1824,7 +1827,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         if crop then
             local bounds = m.parameters.bounds
             if target.state ~= d.harvest or not equal(target, bounds.min) or
-                not equal(bounds.max, (d.harvest == soil or crop.tool) and goal or target) then self.pause("Field target changed"); return end
+                not equal(bounds.max, (soil[d.harvest] or crop.tool) and goal or target) then self.pause("Field target changed"); return end
             if crop.tool then
                 if m.loading then supply(hoe, items, empty, fingerprints); return end
                 if not first or #items ~= 1 or not hoe_at(turtle, first, 0) then self.pause("Need one fresh stone hoe"); return end
@@ -1839,10 +1842,10 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                     return
                 end
             end
-            if d.harvest == soil then m.sow = copy(goal) end
+            if soil[d.harvest] then m.sow = copy(goal) end
             if m.sow then
                 if m.loading then supply(crop.seed, items, empty, fingerprints); return end
-                if d.harvest == soil then goal.y = goal.y + 1 end
+                if soil[d.harvest] then goal.y = goal.y + 1 end
                 if not equal(m.sow, {x = goal.x, y = goal.y - 1, z = goal.z}) or
                     not inside(goal, m.parameters.travel_bounds) then self.pause("Field position changed"); return end
             end
