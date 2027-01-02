@@ -287,7 +287,8 @@ local function valid_cargo(v, storage)
     for _, name in ipairs(ports[v.port].items) do if v.item == "minecraft:" .. name then return true end end
     return not v.pickup and v.item == "regions_unexplored:blackwood_log"
 end
-local samples = {["minecraft:sand"]=true, ["minecraft:tuff"]=true, ["minecraft:andesite"]=true,
+local lava = "minecraft:lava[level=0]"
+local samples = {[lava]=true, ["minecraft:sand"]=true, ["minecraft:tuff"]=true, ["minecraft:andesite"]=true,
     ["minecraft:moss_block"]=true, ["minecraft:blue_orchid"]=true}
 local soil = {["minecraft:farmland[moisture=7]"]=true, ["regions_unexplored:peat_farmland[moisture=7]"]=true}
 local ma = "mysticalagriculture:"
@@ -391,6 +392,7 @@ local function demolition_valid(d)
         type(d.reserved_slots) ~= "table" or #d.reserved_slots > 8 or
         (d.harvest ~= nil and (not (samples[d.harvest] or crops[d.harvest] or d.harvest == factory.water) or d.count > 64 or d.building or d.recipe)) or
         (d.harvest == factory.water and (d.count ~= 1 or #d.reserved_slots > 0)) or
+        (d.harvest == lava and (not int(d.count, 2, 5) or #d.reserved_slots > 0)) or
         (crops[d.harvest] and (d.count > 8 or #d.reserved_slots > 0)) or
         (field(d) and d.count ~= 1) or
         (d.recipe == "farm_bed" and d.count ~= 1) or
@@ -597,10 +599,12 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             (m.parameters.demolition and (m.payload or m.navigation or m.coverage_plan or
                 not int(m.delivered, 0, 1000000000) or type(m.unloaded) ~= "boolean" or
                 type(m.prepared) ~= "boolean" or type(m.unloading) ~= "boolean" or
-                (m.loading ~= nil and (not (m.parameters.demolition.building or m.parameters.demolition.harvest == factory.water or
+                (m.loading ~= nil and (not (m.parameters.demolition.building or m.parameters.demolition.harvest == lava or m.parameters.demolition.harvest == factory.water or
                     soil[m.parameters.demolition.harvest] or till[m.parameters.demolition.harvest] or m.sow)
                     or m.loading ~= true or m.route ~= "")))) or
             (m.filled ~= nil and not (m.parameters.demolition and m.parameters.demolition.harvest == factory.water and int(m.filled, 1, 16))) or
+            (m.poured ~= nil and not (m.parameters.demolition and m.parameters.demolition.harvest == lava and
+                int(m.poured, 1, 16) and m.cursor >= 2 and inside(s.location.position, m.parameters.bounds))) or
             (m.sow ~= nil and not (field(m.parameters.demolition) and not till[m.parameters.demolition.harvest] and
                 equal(m.sow, m.parameters.bounds.max) and m.cursor == 0)) or
             (m.fitted ~= nil and not (m.parameters.demolition and m.parameters.demolition.recipe == "fit_controller" and
@@ -872,15 +876,20 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 fill = d and d.harvest == factory.water and not m.filled and m.cursor == 0 and int(intent.slot, 1, 16) and
                     intent.target and intent.target.state == factory.water and inside(intent.target, m.parameters.bounds) and
                     equal(s.location.position, stance(intent.target, {})),
+                pour = d and d.harvest == lava and not m.poured and int(m.cursor, 1, d.count - 1) and
+                    int(intent.slot, 1, 16) and intent.target and intent.target.state == lava and not intent.target.access and
+                    inside(intent.target, m.parameters.bounds) and equal(intent.target, s.location.position),
+                reclaim = d and d.harvest == lava and int(m.poured, 1, 16) and intent.slot == m.poured and
+                    inside(s.location.position, m.parameters.bounds),
                 sow = field(d) and m.sow and equal(intent.target, m.sow) and int(intent.slot, 1, 16) and
                     equal(s.location.position, stance(m.sow, {})),
                 till = d and till[d.harvest] and m.cursor == 0 and int(intent.slot, 1, 16) and
                     equal(intent.target, m.parameters.bounds.min) and equal(s.location.position, stance(m.parameters.bounds.max, {})),
-                digDown = d and not till[d.harvest] and d.harvest ~= factory.water and not soil[d.harvest] and not d.recipe and not d.building and intent.target and inside(intent.target, m.parameters.bounds),
+                digDown = d and not till[d.harvest] and d.harvest ~= factory.water and d.harvest ~= lava and not soil[d.harvest] and not d.recipe and not d.building and intent.target and inside(intent.target, m.parameters.bounds),
                 placeDown = intent.action == "placeDown" and valid_placement(intent),
                 placeUp = intent.action == "placeUp" and valid_placement(intent),
                 place = intent.action == "place" and valid_placement(intent),
-                suckDown = d and (d.building or d.harvest == factory.water or m.sow or till[d.harvest]) and int(intent.slot, 1, 16) and same_home(s.location, m.home) and
+                suckDown = d and (d.building or d.harvest == lava or d.harvest == factory.water or m.sow or till[d.harvest]) and int(intent.slot, 1, 16) and same_home(s.location, m.home) and
                     type(intent.item) == "string" and int(intent.count, 1, 64),
                 transferTo = intent.action == "transferTo" and transfer_valid(intent),
                 dropDown = m.parameters.demolition and int(intent.slot, 1, 16) and int(intent.count, 1, 64)})[intent.action] and
@@ -891,6 +900,27 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             intent.steps == m.steps and intent.route_before == m.route and same_home(intent.before, s.location)) then return false end
         return equal(route_end(m.home, intent.route_before), intent.before.position) and
             equal(route_end(m.home, intent.route_after), intent.after.position)
+    end
+    local function cast_state(slot)
+        local found, block = turtle.inspectDown()
+        if found and canonical(block) == factory.water and factory.bucket(turtle, slot, "minecraft:bucket") then return "water" end
+        if factory.bucket(turtle, slot, "minecraft:water_bucket") then
+            if found and canonical(block) == lava then return "lava" end
+            if found == false and block == "No block to inspect" then return "recovered" end
+        end
+    end
+    local function cast_result(intent, result)
+        local state = cast_state(intent.slot)
+        if intent.action == "pour" then
+            if state == "water" then
+                m.poured, m.cursor = intent.slot, m.cursor + 1
+                return true
+            end
+            if state == "lava" and not result then return false end
+        else
+            if state == "recovered" then m.poured = nil; return true end
+            if state == "water" and not result then return false end
+        end
     end
     function self.recalibrate(value)
         if not self.unfinished() then return true end
@@ -975,11 +1005,13 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 phase("paused", "", "Read-only scan attempt abandoned at verified origin; explicit Resume or Cancel required", true)
                 return true
             end
-            if intent.action == "fill" or intent.action == "till" or intent.action == "sow" or intent.action == "digDown" or intent.action == "dropDown" or intent.action == "transferTo" or
+            if intent.action == "pour" or intent.action == "reclaim" or intent.action == "fill" or intent.action == "till" or intent.action == "sow" or intent.action == "digDown" or intent.action == "dropDown" or intent.action == "transferTo" or
                 intent.action:match("^place") or intent.action == "suckDown" then
                 if not same_home(value, intent.before) then return false, "Verify the exact demolition action position" end
                 local crop = field(m.parameters.demolition)
-                if intent.action == "till" then
+                if intent.action == "pour" or intent.action == "reclaim" then
+                    if cast_result(intent) == nil then return false, "Reconcile casting cell and bucket" end
+                elseif intent.action == "till" then
                     if hoe_at(turtle, intent.slot, 1) then m.cursor = 1
                     elseif not hoe_at(turtle, intent.slot, 0) then return false, "Reconcile interrupted hoe use" end
                 elseif intent.action == "sow" then
@@ -1061,7 +1093,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             request_home = m.state == "returning" and home_request and true or nil,
             return_remaining = m.state == "returning" and remaining or nil,
             demolition = m.parameters.demolition and m.parameters.demolition.digest,
-            delivered = m.delivered, unloaded = m.unloaded, fitted = m.fitted,
+            delivered = m.delivered, unloaded = m.unloaded, fitted = m.fitted, poured = m.poured and true or nil,
             placement = copy(m.placement),
             plan_revision = m.plan_protocol == 1 and (m.coverage_plan and m.coverage_plan.revision or 0) or nil,
             navigation_index = m.navigation and m.navigation.scanning and m.navigation.index or nil,
@@ -1087,6 +1119,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local a, b = turtle.getEquippedLeft(), turtle.getEquippedRight()
         a, b = a and a.name, b and b.name
         local recipe = m.parameters.demolition and recipes[m.parameters.demolition.recipe]
+        if m.parameters.demolition and m.parameters.demolition.harvest == lava and m.home.dimension ~= "minecraft:overworld" then return false end
         if recipe and recipe.portal then
             return m.home.dimension == recipe.portal and (a == "advancedperipherals:chunk_controller" or
                 b == "advancedperipherals:chunk_controller")
@@ -1113,6 +1146,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 demolition = m.parameters.demolition and true or nil,
                 crop = m.parameters.demolition and crops[m.parameters.demolition.harvest] ~= nil,
                 rice = factory.needs_rice(m.parameters.demolition),
+                casting = m.parameters.demolition and m.parameters.demolition.harvest == lava,
                 portal = m.parameters.demolition and (m.parameters.demolition.recipe == "portal_send" or
                     m.parameters.demolition.recipe == "portal_collect"),
                 slime = m.parameters.demolition and (m.parameters.demolition.recipe == "rice_block" or
@@ -1270,7 +1304,18 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         end
         m.steps, m.execution_lease_id = m.steps + 1, lease
         if m.parameters.demolition then m.unloaded = false end
-        if name == "till" then
+        if name == "pour" or name == "reclaim" then
+            local changed = cast_result(s.intent, result)
+            if changed == nil then
+                m.steps = s.intent.steps
+                self.pause("Casting uncertain; verify cell and bucket", true); return
+            elseif not changed then
+                s.intent = nil
+                self.pause("Bucket action refused; check casting cell"); return
+            end
+            m.event, m.detail = "", m.poured and "Water placed; recovering bucket" or "Water recovered; resurvey before mining"
+            runner.stop()
+        elseif name == "till" then
             if not result or not hoe_at(turtle, s.intent.slot, 1) then
                 m.steps = s.intent.steps
                 self.pause("Hoe use uncertain; verify damage and resurvey soil", true); return
@@ -1881,6 +1926,14 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             if same_home(s.location, m.home) then m.prepared, m.loading = false, nil end
             phase("running", "", "Work resumed explicitly"); return
         end
+        -- Recover the placed source before leaving, including under a return/cancel lease.
+        if m.poured then
+            if cast_state(m.poured) ~= "water" or not turtle.select(m.poured) then
+                self.pause("Verify placed water and empty bucket before return"); return
+            end
+            action("reclaim", copy(s.location), m.route, turtle.placeDown, {slot = m.poured})
+            return
+        end
         if not d.building and not returning and not m.unloading and m.prepared and control.command == "work" then
             if #m.route < 15000 and m.steps + 3 * #m.route + 64 < 1000000 then
                 local source, destination, amount = next_stack(turtle, items, reserved, fingerprints)
@@ -1935,7 +1988,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             if not available and not d.building then self.pause("Home inventory full; make space before departure"); return end
             m.prepared, m.unloading = true, false
             if not (d.delivery and d.delivery.pickup) then
-                m.loading = d.building or ((d.harvest == factory.water or soil[d.harvest] or till[d.harvest] or m.sow) and true or nil)
+                m.loading = d.building or ((d.harvest == factory.water or d.harvest == lava or soil[d.harvest] or till[d.harvest] or m.sow) and true or nil)
             end
             phase("running", "", "Home inventory verified")
             runner.stop(); return
@@ -1981,7 +2034,28 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                     not inside(goal, m.parameters.travel_bounds) then self.pause("Field position changed"); return end
             end
         end
-        if d.harvest == factory.water then
+        if d.harvest == lava then
+            if target.state ~= lava or (target.access == true) ~= (m.cursor == 0) then self.pause("Casting plan changed"); return end
+            if m.loading then
+                if not same_home(s.location, m.home) then self.pause("Load water at home"); return end
+                supply("minecraft:water_bucket", items, empty, fingerprints); return
+            end
+            if not first or not factory.bucket(turtle, first, "minecraft:water_bucket") then self.pause("Need one water bucket"); return end
+            goal.y = target.y
+            if equal(p, goal) then
+                if target.access then
+                    local lease = runner.take(remote, m.steps)
+                    if not lease then return end
+                    m.steps, m.execution_lease_id = m.steps + 1, lease
+                    cleared("Reached casting access"); runner.stop(); flush()
+                elseif cast_state(first) ~= "lava" or not turtle.select(first) then
+                    self.pause("Expected source lava below; resurvey before casting")
+                else
+                    action("pour", copy(s.location), m.route, turtle.placeDown, {slot = first, target = copy(target)})
+                end
+                return
+            end
+        elseif d.harvest == factory.water then
             if m.loading then
                 if not same_home(s.location, m.home) then self.pause("Load bucket at home"); return end
                 supply("minecraft:bucket", items, empty, fingerprints); return

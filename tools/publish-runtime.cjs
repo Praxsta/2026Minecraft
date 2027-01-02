@@ -10,7 +10,7 @@ function releaseText(name, source) {
   // Keep active, rollback and staged releases together on a 1 MB computer.
   if (["navigation.lua", "relay.lua", "survey.lua"].includes(name)) {
     if (/\[=*\[|\\(?:z|\n)/.test(text)) throw new Error(`Review multiline Lua before compacting ${name}`);
-    text = text.replace(/^(?: {4})+/gm, spaces => "\t".repeat(spaces.length / 4));
+    text = text.replace(/^[ \t]+/gm, "");
   }
   if (Buffer.byteLength(text) > 131072) throw new Error(`Invalid release file: ${name}`);
   return text;
@@ -50,7 +50,7 @@ function build({ root = path.join(__dirname, ".."), out = path.join(root, "site"
     direct_protocol: 1, central_protocol: 1, storage_protocol: 1, bay_protocol: 1, equipment_protocol: 1, fitting_protocol: 1,
     crop_protocol: 1, rice_protocol: 1, agriculture_protocol: 1, field_protocol: 1, peat_protocol: 1, bed_protocol: 1,
     slime_protocol: 1, mining_nether_protocol: 1,
-    portal_protocol: 1,
+    portal_protocol: 1, casting_protocol: 1,
     empty_depot_protocol: 1, depot_topup_protocol: 1, depot_merge_protocol: 1, workbench_freight_protocol: 1,
     warehouse_protocol: 1, update_manifest_protocol: 2,
     ...(bridgeVersion ? { legacy_bridge: bridgeVersion } : {}), files };
