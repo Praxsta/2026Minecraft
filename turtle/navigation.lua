@@ -1502,14 +1502,127 @@ function factory.below(turtle)
 end
 factory.recipes.portal_send = {portal = "minecraft:the_nether"}
 factory.recipes.portal_collect = {portal = "minecraft:overworld"}
+factory.recipes.portal_ignite = {portal = "minecraft:overworld"}
+factory.recipes.portal_bootstrap = {portal = "minecraft:overworld"}
+local steel = "minecraft:flint_and_steel"
+function factory.ignition(d)
+    return d and (d.recipe == "portal_ignite" or d.recipe == "portal_bootstrap" or d.recipe == "firesteel" or
+        d.delivery and d.delivery.item == steel)
+end
+function factory.ignition_state(t, peripheral)
+    if not peripheral.hasType("top", "minecraft:chest") or not peripheral.hasType("bottom", "minecraft:chest") then return end
+    local chest, home = peripheral.wrap("top"), peripheral.wrap("bottom")
+    if not chest or chest.size() ~= 27 or not home or home.size() ~= 27 or next(home.list()) then return end
+    local stacks, held = chest.list(), t.getItemDetail(1, true)
+    local slot = next(stacks)
+    if slot and (held or next(stacks, slot)) then return end
+    for i = 2, 16 do if t.getItemCount(i) > 0 then return end end
+    local tool = held or slot and chest.getItemDetail(slot)
+    if not tool or tool.name ~= steel or tool.count ~= 1 or
+        not (tool.damage == 0 and not tool.nbt or tool.damage == 1) then return end
+    local found, block = t.inspect()
+    return {held = not not held, damage = tool.damage, lit = found and block.name == "minecraft:nether_portal" or false}
+end
+
+-- Verify both possible lateral offsets from the receiver, never a free-form ignition point.
+local function frame(blocks, home)
+    local direction = ({north={0,-1},south={0,1},east={1,0},west={-1,0}})[home.heading]
+    local dx, dz = direction[1], direction[2]
+    local cells = {}
+    local function key(x,y,z) return x + 17*z + 289*y end
+    local function coordinate(c) return type(c) == "number" and c%1 == 0 and math.abs(c) <= 8 end
+    local count = 0
+    for index, b in pairs(blocks) do
+        count = count + 1
+        if type(index) ~= "number" or index%1 ~= 0 or index < 1 or index > #blocks or type(b) ~= "table" or
+            type(b.name) ~= "string" or not coordinate(b.x) or not coordinate(b.y) or not coordinate(b.z) then return false end
+        local id = key(b.x,b.y,b.z)
+        if cells[id] then return false end
+        cells[id] = b.name
+    end
+    if count ~= #blocks then return false end
+    for _, side in ipairs({1,-1}) do
+        local function at(i,y,depth)
+            return cells[key(dx*depth-dz*i*side,y,dz*depth+dx*i*side)]
+        end
+        local ok = true
+        for i = 0,1 do
+            local x,z = home.position.x, home.position.z
+            if math.floor(x/16) ~= math.floor((x+dx-dz*i*side)/16) or
+                math.floor(z/16) ~= math.floor((z+dz+dx*i*side)/16) or
+                at(i,0,2) ~= "minecraft:cobblestone" or at(i,-1,1) ~= "minecraft:obsidian" or
+                at(i,3,1) ~= "minecraft:obsidian" then ok = false end
+        end
+        for y = 0,2 do
+            if at(-1,y,1) ~= "minecraft:obsidian" or at(2,y,1) ~= "minecraft:obsidian" or
+                at(0,y,1) or at(1,y,1) then ok = false end
+        end
+        if ok then return true end
+    end
+    return false
+end
+
+local checked_frame
+function factory.ignite(t, peripheral, m, control, action, pause, phase, runner, now)
+    local stopping = m.cancel_requested or control.command == "return"
+    if m.cancel_requested and m.steps == 0 then
+        for i = 1,16 do if t.getItemCount(i) > 0 then pause("Check ignition cargo"); return end end
+        m.unloaded = true
+        phase("cancelled", "arrived", "Ignition stopped"); runner.stop(); return
+    end
+    local state = factory.ignition_state(t, peripheral)
+    if not state or state.held ~= (m.stage == 1) then pause("Check flint and steel above and empty home below"); return end
+    if not state.held and (stopping or m.cursor == 1) then
+        if m.cursor == 1 and (not state.lit or state.damage ~= 1) then pause("Verify portal and returned tool"); return end
+        m.unloaded = true
+        phase(m.cancel_requested and "cancelled" or (m.cursor == 1 and "completed" or "paused"), "arrived",
+            state.lit and "Portal observed in front; verify all six cells" or "Ignition stopped")
+        runner.stop(); return
+    end
+    if not t.select(1) then pause("Cannot select ignition slot"); return end
+    local function step(fn, expected, description, finished)
+        action("station", m.home, "", fn, {initial=state, expected=expected, next_stage=expected.held and 1 or 0,
+            description=description, finished=finished})
+        runner.stop()
+    end
+    if state.held and (stopping or state.damage == 1 and state.lit) then
+        step(function() return t.dropUp(1) end, {held=false,damage=state.damage,lit=state.lit},
+            "Returned ignition tool", not stopping)
+        return
+    end
+    local found, reason = t.inspect()
+    if state.damage ~= 0 or found ~= false or reason ~= "No block to inspect" or peripheral.isPresent("front") then
+        pause("Require a clear ignition cell and fresh tool"); return
+    end
+    if not state.held then
+        checked_frame = nil
+        step(function() return t.suckUp(1) end, {held=true,damage=0,lit=false}, "Loaded ignition tool")
+    elseif checked_frame and checked_frame.id == m.id and checked_frame.revision == control.directive_revision and
+        checked_frame.step == m.steps and now() >= checked_frame.time and now() - checked_frame.time <= 5000 then
+        checked_frame = nil
+        step(t.place, {held=true,damage=1,lit=true}, "Verified portal in front")
+    else
+        local scanner = peripheral.find("geo_scanner")
+        if not scanner or not scanner.scanBlocks then pause("Geo Scanner required for ignition"); return end
+        if m.steps >= 4 then pause("Ignition scan expired; cancel and review"); return end
+        step(function()
+            local blocks, reason = scanner.scanBlocks(8)
+            if not blocks then return false, reason end
+            if not frame(blocks,m.home) then return false, "Verify frame, aperture and cobblestone stops" end
+            checked_frame = {id=m.id,revision=control.directive_revision,step=m.steps+1,time=now()}
+            return true
+        end, state, "Verified frame and backstops")
+    end
+end
 
 -- Only the local chest and cargo are observable. A send never certifies delivery.
-function factory.portal_state(t, peripheral)
+function factory.portal_state(t, peripheral, recipe)
     if not peripheral.hasType("bottom", "minecraft:chest") then return end
     local chest = peripheral.wrap("bottom")
     if not chest or chest.size() ~= 27 then return end
+    local material = recipe == "portal_bootstrap" and "minecraft:cobblestone" or "minecraft:netherrack"
     local function probe(item)
-        return item.name == "minecraft:netherrack" and item.count == 1 and not item.nbt
+        return item.name == material and item.count == 1 and not item.nbt
     end
     local home = false
     for _, item in pairs(chest.list()) do
@@ -1523,7 +1636,8 @@ function factory.portal_state(t, peripheral)
 end
 
 function factory.portal(t, peripheral, m, control, action, pause, phase, runner)
-    local send = m.parameters.demolition.recipe == "portal_send"
+    local recipe = m.parameters.demolition.recipe
+    local send = recipe == "portal_send" or recipe == "portal_bootstrap"
     local stopping = m.cancel_requested or control.command == "return"
     if m.cancel_requested and m.steps == 0 then
         for i = 1, 16 do if t.getItemCount(i) > 0 then pause("Check probe cargo"); return end end
@@ -1531,7 +1645,7 @@ function factory.portal(t, peripheral, m, control, action, pause, phase, runner)
         phase("cancelled", "arrived", "Probe stopped")
         runner.stop(); return
     end
-    local state = factory.portal_state(t, peripheral)
+    local state = factory.portal_state(t, peripheral, recipe)
     local stored = not send and m.steps == 2
     local expected = send and m.cursor == 0 or stored
     if not state or state.held ~= (m.stage == 1) or state.home ~= (not state.held and expected) then
@@ -1541,7 +1655,8 @@ function factory.portal(t, peripheral, m, control, action, pause, phase, runner)
         m.unloaded = true
         phase(m.cancel_requested and "cancelled" or (m.cursor == 1 and "completed" or "paused"),
             "arrived", m.cursor == 0 and not stored and "Probe stopped" or
-                (send and "Released probe; delivery unconfirmed" or "Collected one netherrack below"))
+                (recipe == "portal_bootstrap" and "Released cobblestone; Nether exit unconfirmed" or
+                 send and "Released probe; delivery unconfirmed" or "Collected one netherrack below"))
         runner.stop(); return
     end
     local store = state.held and (not send or stopping)
@@ -1845,6 +1960,8 @@ do
     k.Y, k.K, k.V = mc.."ender_eye", mc.."stick", mc.."spruce_planks"
     grid("chunk_controller", controller, "IRIRYRIRI")
     grid("diamond_pickaxe", mc.."diamond_pickaxe", "DDD K  K ")
+    k.j = mc.."flint"
+    grid("firesteel", steel, "Ij")
     k.N = mc.."cobblestone"
     grid("farm_hoe", mc.."stone_hoe", "NN  K  K ")
     grid("crafting_table", mc.."crafting_table", "VV VV")

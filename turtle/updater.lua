@@ -340,6 +340,9 @@ function M.new(deps)
             if maintenance and maintenance.casting and manifest.casting_protocol ~= 1 then
                 fail("Target release cannot retain obsidian casting journal")
             end
+            if maintenance and maintenance.ignition and manifest.ignition_protocol ~= 1 then
+                fail("Target release cannot retain portal ignition journal")
+            end
             if maintenance and maintenance.nether and manifest.mining_nether_protocol ~= 1 then
                 fail("Target release cannot retain Nether mining journal")
             end

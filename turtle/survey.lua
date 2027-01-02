@@ -249,7 +249,8 @@ local function valid_cargo(v, storage)
         v.initial == nil or v.port or v.bench or storage) then return false end
     if v.merge ~= nil and (v.merge ~= true or not v.pickup or not v.initial or v.port or v.bench or storage or
         not int(v.quantity, 2, 64)) then return false end
-    if v.item == "minecraft:crafting_table" then
+    if v.item == "minecraft:flint_and_steel" and v.pickup then return false end
+    if v.item == "minecraft:crafting_table" or v.item == "minecraft:flint_and_steel" then
         return not storage and not v.port and not v.bench and v.quantity == 1 and
             v.initial == (v.pickup and 1 or 0) and point(v.target) and
             placements[v.target.state] and placements[v.target.state].item == "minecraft:chest"
@@ -396,6 +397,7 @@ local function demolition_valid(d)
         (crops[d.harvest] and (d.count > 8 or #d.reserved_slots > 0)) or
         (field(d) and d.count ~= 1) or
         (d.recipe == "farm_bed" and d.count ~= 1) or
+        (d.recipe == "firesteel" and d.count ~= 1) or
         (d.bed ~= nil and (d.bed ~= true or not d.building or d.delivery or d.count ~= 1 or d.inspections)) or
         (d.recipe ~= nil and (not recipes[d.recipe] or d.building or #d.reserved_slots > 0 or d.count > 128)) or
         (d.recipe and recipes[d.recipe].portal and (not d.below or d.count ~= 1)) or
@@ -732,8 +734,11 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         return factory.workbench_slots(turtle)
     end
     local function slots_match(slots)
+        if m.parameters.demolition.recipe == "portal_ignite" then
+            return same_contents(slots, factory.ignition_state(turtle, deps.peripheral))
+        end
         if recipes[m.parameters.demolition.recipe].portal then
-            return same_contents(slots, factory.portal_state(turtle, deps.peripheral))
+            return same_contents(slots, factory.portal_state(turtle, deps.peripheral, m.parameters.demolition.recipe))
         end
         if recipes[m.parameters.demolition.recipe].tool then
             return same_contents(slots, factory.gear(turtle, deps.peripheral, workbench_slots(), m.parameters.demolition))
@@ -1121,6 +1126,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local recipe = m.parameters.demolition and recipes[m.parameters.demolition.recipe]
         if m.parameters.demolition and m.parameters.demolition.harvest == lava and m.home.dimension ~= "minecraft:overworld" then return false end
         if recipe and recipe.portal then
+            if m.parameters.demolition.recipe == "portal_ignite" and
+                a ~= "advancedperipherals:geo_scanner" and b ~= "advancedperipherals:geo_scanner" then return false end
             return m.home.dimension == recipe.portal and (a == "advancedperipherals:chunk_controller" or
                 b == "advancedperipherals:chunk_controller")
         end
@@ -1147,6 +1154,7 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 crop = m.parameters.demolition and crops[m.parameters.demolition.harvest] ~= nil,
                 rice = factory.needs_rice(m.parameters.demolition),
                 casting = m.parameters.demolition and m.parameters.demolition.harvest == lava,
+                ignition = factory.ignition(m.parameters.demolition),
                 portal = m.parameters.demolition and (m.parameters.demolition.recipe == "portal_send" or
                     m.parameters.demolition.recipe == "portal_collect"),
                 slime = m.parameters.demolition and (m.parameters.demolition.recipe == "rice_block" or
@@ -1754,6 +1762,10 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
             self.pause("Station or workbench mismatch"); return
         end
         if m.state == "paused" then phase("running", "", "Crafting resumed"); return end
+        if d.recipe == "portal_ignite" then
+            factory.ignite(turtle, deps.peripheral, m, control, action, self.pause, phase, runner, deps.now)
+            return
+        end
         if recipe.portal then
             factory.portal(turtle, deps.peripheral, m, control, action, self.pause, phase, runner)
             return
