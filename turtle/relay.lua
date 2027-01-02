@@ -264,6 +264,7 @@ local function snapshot()
                 report.equipment_protocol = 1
                 report.rice_protocol = 1
                 report.slime_protocol = 1
+                report.portal_protocol = 1
                 report.agriculture_protocol = 1
                 report.field_protocol = 1
                 report.peat_protocol = 1

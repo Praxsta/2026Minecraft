@@ -1500,6 +1500,64 @@ local tools = {empty = true}
 function factory.below(turtle)
     return setmetatable({suck = turtle.suckDown, drop = turtle.dropDown}, {__index = turtle})
 end
+factory.recipes.portal_send = {portal = "minecraft:the_nether"}
+factory.recipes.portal_collect = {portal = "minecraft:overworld"}
+
+-- Only the local chest and cargo are observable. A send never certifies delivery.
+function factory.portal_state(t, peripheral)
+    if not peripheral.hasType("bottom", "minecraft:chest") then return end
+    local chest = peripheral.wrap("bottom")
+    if not chest or chest.size() ~= 27 then return end
+    local function probe(item)
+        return item.name == "minecraft:netherrack" and item.count == 1 and not item.nbt
+    end
+    local home = false
+    for _, item in pairs(chest.list()) do
+        if home or not probe(item) then return end
+        home = true
+    end
+    for i = 2, 16 do if t.getItemCount(i) > 0 then return end end
+    local held = t.getItemDetail(1)
+    if held and not probe(held) then return end
+    return {home = home, held = not not held}
+end
+
+function factory.portal(t, peripheral, m, control, action, pause, phase, runner)
+    local send = m.parameters.demolition.recipe == "portal_send"
+    local stopping = m.cancel_requested or control.command == "return"
+    if m.cancel_requested and m.steps == 0 then
+        for i = 1, 16 do if t.getItemCount(i) > 0 then pause("Check probe cargo"); return end end
+        m.unloaded = true
+        phase("cancelled", "arrived", "Probe stopped")
+        runner.stop(); return
+    end
+    local state = factory.portal_state(t, peripheral)
+    local stored = not send and m.steps == 2
+    local expected = send and m.cursor == 0 or stored
+    if not state or state.held ~= (m.stage == 1) or state.home ~= (not state.held and expected) then
+        pause("Check probe cargo and single home chest"); return
+    end
+    if not state.held and (stopping or stored or m.cursor == 1) then
+        m.unloaded = true
+        phase(m.cancel_requested and "cancelled" or (m.cursor == 1 and "completed" or "paused"),
+            "arrived", m.cursor == 0 and not stored and "Probe stopped" or
+                (send and "Released probe; delivery unconfirmed" or "Collected one netherrack below"))
+        runner.stop(); return
+    end
+    local store = state.held and (not send or stopping)
+    if not store then
+        local found, block = t.inspect()
+        if not found or block.name ~= "minecraft:nether_portal" or peripheral.hasType("front", "inventory") then
+            pause("Face a lit Nether portal"); return
+        end
+    end
+    if not t.select(1) then pause("Cannot select probe slot"); return end
+    local move = store and t.dropDown or state.held and t.drop or send and t.suckDown or t.suck
+    action("station", m.home, "", function() return move(1) end,
+        {initial = state, expected = {home = store, held = not state.held},
+         next_stage = state.held and 0 or 1, finished = state.held and not stopping,
+         description = store and "Stored probe" or state.held and "Released probe" or "Loaded probe"})
+end
 function factory.needs_equipment(d)
     if d and d.delivery then
         local v = d.delivery

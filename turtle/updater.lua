@@ -334,6 +334,9 @@ function M.new(deps)
             if maintenance and maintenance.slime and manifest.slime_protocol ~= 1 then
                 fail("Target release cannot retain slime conversion journal")
             end
+            if maintenance and maintenance.portal and manifest.portal_protocol ~= 1 then
+                fail("Target release cannot retain portal probe journal")
+            end
             if maintenance and maintenance.nether and manifest.mining_nether_protocol ~= 1 then
                 fail("Target release cannot retain Nether mining journal")
             end

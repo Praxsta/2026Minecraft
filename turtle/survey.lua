@@ -396,6 +396,7 @@ local function demolition_valid(d)
         (d.recipe == "farm_bed" and d.count ~= 1) or
         (d.bed ~= nil and (d.bed ~= true or not d.building or d.delivery or d.count ~= 1 or d.inspections)) or
         (d.recipe ~= nil and (not recipes[d.recipe] or d.building or #d.reserved_slots > 0 or d.count > 128)) or
+        (d.recipe and recipes[d.recipe].portal and (not d.below or d.count ~= 1)) or
         (d.recipe == "wired_transfer" and not factory.valid_wire(d.wire, d.count, int)) or
         not factory.valid_gear(d, int) or not factory.valid_fit(d) or
         (d.below ~= nil and (d.below ~= true or not d.recipe or d.wire or recipes[d.recipe].tool)) or
@@ -727,6 +728,9 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         return factory.workbench_slots(turtle)
     end
     local function slots_match(slots)
+        if recipes[m.parameters.demolition.recipe].portal then
+            return same_contents(slots, factory.portal_state(turtle, deps.peripheral))
+        end
         if recipes[m.parameters.demolition.recipe].tool then
             return same_contents(slots, factory.gear(turtle, deps.peripheral, workbench_slots(), m.parameters.demolition))
         end
@@ -1083,6 +1087,10 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local a, b = turtle.getEquippedLeft(), turtle.getEquippedRight()
         a, b = a and a.name, b and b.name
         local recipe = m.parameters.demolition and recipes[m.parameters.demolition.recipe]
+        if recipe and recipe.portal then
+            return m.home.dimension == recipe.portal and (a == "advancedperipherals:chunk_controller" or
+                b == "advancedperipherals:chunk_controller")
+        end
         if recipe and recipe.tool then return factory.side(a or "empty", b or "empty", recipe.tool) ~= nil end
         local tool = m.parameters.demolition and (m.parameters.demolition.recipe and "minecraft:crafting_table" or
             "minecraft:diamond_pickaxe") or "advancedperipherals:geo_scanner"
@@ -1105,6 +1113,8 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 demolition = m.parameters.demolition and true or nil,
                 crop = m.parameters.demolition and crops[m.parameters.demolition.harvest] ~= nil,
                 rice = factory.needs_rice(m.parameters.demolition),
+                portal = m.parameters.demolition and (m.parameters.demolition.recipe == "portal_send" or
+                    m.parameters.demolition.recipe == "portal_collect"),
                 slime = m.parameters.demolition and (m.parameters.demolition.recipe == "rice_block" or
                     m.parameters.demolition.recipe == "rice_unpack"),
                 agriculture = factory.agriculture(m.parameters.demolition),
@@ -1695,10 +1705,14 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
         local d = m.parameters.demolition
         local recipe, stage = recipes[d.recipe], m.stage or 0
         if not same_home(s.location, m.home) or control.scan_count ~= d.count or m.route ~= "" or
-            not int(stage, 0, #recipe + 1) or not recipe.tool and not turtle.craft then
+            not int(stage, 0, #recipe + 1) or not recipe.tool and not recipe.portal and not turtle.craft then
             self.pause("Station or workbench mismatch"); return
         end
         if m.state == "paused" then phase("running", "", "Crafting resumed"); return end
+        if recipe.portal then
+            factory.portal(turtle, deps.peripheral, m, control, action, self.pause, phase, runner)
+            return
+        end
         if recipe.tool then
             factory.prepare(turtle, deps.peripheral, workbench_slots(), m, control, action, self.pause, phase, runner, same_contents)
             return
@@ -2289,7 +2303,9 @@ function M.new(s, deps, save, inventory_snapshot, next_stack, catalogue)
                 directive_revision = control.directive_revision, cancel_requested = false, last_scan_ms = -2000}
             if m.parameters.smart_pathing then m.navigation = {index = 0} end
             if m.parameters.demolition then
-                m.delivered, m.unloaded, m.prepared, m.unloading = 0, control.parameters.demolition.gear ~= nil and not inventory(), false, false
+                local work = control.parameters.demolition
+                m.delivered, m.unloaded, m.prepared, m.unloading = 0,
+                    (work.gear ~= nil or work.recipe ~= nil and recipes[work.recipe].portal ~= nil) and not inventory(), false, false
             end
             s.survey = m
             save()
